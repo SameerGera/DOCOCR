@@ -229,6 +229,8 @@ export default function App() {
   const [lastScanTiming, setLastScanTiming] = useState<{
     totalMs: number;
     readMode: 'fast' | 'deep';
+    trace?: string;
+    requestId?: string;
   } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
@@ -877,6 +879,8 @@ export default function App() {
         setLastScanTiming({
           totalMs,
           readMode: meta.readMode ?? activeMode,
+          trace: meta.trace,
+          requestId: meta.requestId,
         });
 
         const baseDateForFu =
@@ -2122,7 +2126,14 @@ export default function App() {
 
                   {lastScanTiming ? (
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
+                      <span
+                        title={
+                          lastScanTiming.trace
+                            ? `${lastScanTiming.trace}${lastScanTiming.requestId ? ` (ref:${lastScanTiming.requestId})` : ''}`
+                            : undefined
+                        }
+                        className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+                      >
                         Scanned in {(lastScanTiming.totalMs / 1000).toFixed(1)}s ·{' '}
                         {lastScanTiming.readMode === 'deep' ? 'Deep' : 'Fast'}
                       </span>

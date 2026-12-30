@@ -563,35 +563,57 @@ async def test_gemini_thinking_level_fallback_minimal_to_low_to_none(
 
 @pytest.mark.asyncio
 async def test_timeout_raises_504(monkeypatch: pytest.MonkeyPatch) -> None:
-    def timeout_handler(_request: httpx.Request) -> httpx.Response:
-        raise httpx.ReadTimeout("timed out")
+    import logging
 
-    _install_mock_httpx(monkeypatch, timeout_handler)
-    with pytest.raises(LLMProviderError) as fast_exc:
-        await extract_prescription(
-            image_b64="ZmFrZQ==",
-            mime_type="image/jpeg",
-            provider="gemini",
-            api_key="AIzaSyTimeoutKey",
-            model="gemini-3.8-flash",
-            read_mode="fast",
-        )
-    assert fast_exc.value.status_code == 504
-    assert "fast mode" in fast_exc.value.detail
-    assert "Switch to Fast mode" not in fast_exc.value.detail
+    logged: list[str] = []
 
-    with pytest.raises(LLMProviderError) as deep_exc:
-        await extract_prescription(
-            image_b64="ZmFrZQ==",
-            mime_type="image/jpeg",
-            provider="gemini",
-            api_key="AIzaSyTimeoutKey",
-            model="gemini-3.8-flash",
-            read_mode="deep",
-        )
-    assert deep_exc.value.status_code == 504
-    assert "deep mode" in deep_exc.value.detail
-    assert "switch to Fast mode" in deep_exc.value.detail
+    class _ListHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            logged.append(record.getMessage())
+
+    llm_logger = logging.getLogger("app.services.llm_router")
+    handler = _ListHandler()
+    llm_logger.addHandler(handler)
+    try:
+        def timeout_handler(_request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("timed out")
+
+        _install_mock_httpx(monkeypatch, timeout_handler)
+        with pytest.raises(LLMProviderError) as fast_exc:
+            await extract_prescription(
+                image_b64="ZmFrZQ==",
+                mime_type="image/jpeg",
+                provider="gemini",
+                api_key="AIzaSyTimeoutKey",
+                model="gemini-3.8-flash",
+                read_mode="fast",
+                req_id="req12345",
+            )
+        assert fast_exc.value.status_code == 504
+        assert "(fast," in fast_exc.value.detail
+        assert "waiting_headers" in fast_exc.value.detail or "streaming_body" in fast_exc.value.detail
+        assert "[ref:req12345]" in fast_exc.value.detail
+        assert "Switch to Fast mode" not in fast_exc.value.detail
+
+        with pytest.raises(LLMProviderError) as deep_exc:
+            await extract_prescription(
+                image_b64="ZmFrZQ==",
+                mime_type="image/jpeg",
+                provider="gemini",
+                api_key="AIzaSyTimeoutKey",
+                model="gemini-3.8-flash",
+                read_mode="deep",
+                req_id="req67890",
+            )
+        assert deep_exc.value.status_code == 504
+        assert "(deep," in deep_exc.value.detail
+        assert "[ref:req67890]" in deep_exc.value.detail
+        assert "try Fast mode" in deep_exc.value.detail
+
+        assert any(msg.startswith("llm_dispatch ") and "req_id=req12345" in msg for msg in logged)
+        assert any(msg.startswith("llm_timeout ") and "req_id=req12345" in msg for msg in logged)
+    finally:
+        llm_logger.removeHandler(handler)
 
 
 @pytest.mark.asyncio
@@ -787,3 +809,52 @@ def test_preprocessor_enhances_rgb_jpeg_even_in_fast_mode() -> None:
     assert out_bytes != raw
     with Image.open(BytesIO(out_bytes)) as out_img:
         assert out_img.mode == "RGB"
+
+
+def test_extract_endpoint_returns_request_id_and_trace_headers(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from app import database
+    from app.main import app
+    from app.routers import prescriptions as rx_router
+
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "trace.db"))
+    monkeypatch.setenv("FERNET_KEY_FILE", str(tmp_path / ".fernet.key"))
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.delenv("TURSO_DATABASE_URL", raising=False)
+    monkeypatch.delenv("TURSO_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(database, "_init_cache_key", None)
+
+    async def fake_extract_with_meta(**kwargs):
+        assert kwargs.get("req_id") and kwargs["req_id"] != "-"
+        return (
+            PrescriptionExtractionResponse.model_validate(
+                {"medications": [{"name": "Dolo 650"}]}
+            ),
+            False,
+        )
+
+    monkeypatch.setattr(rx_router, "extract_prescription_with_meta", fake_extract_with_meta)
+
+    with TestClient(app) as client:
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={"username": "trace_user", "password": "TracePassword123!"},
+        )
+        assert reg.status_code == 201
+
+        res = client.post(
+            "/api/v1/prescriptions/extract",
+            headers={"X-LLM-API-Key": "AIzaSyTraceTestKey1234", "X-LLM-Provider": "gemini"},
+            files={"file": ("rx.png", _make_rgb_png(1200, 900), "image/png")},
+        )
+        assert res.status_code == 200
+        req_id = res.headers.get("X-Request-Id")
+        trace = res.headers.get("X-Extract-Trace")
+        assert req_id and len(req_id) == 8
+        assert trace
+        for key in ("db=", "prep=", "llm=", "total="):
+            assert key in trace

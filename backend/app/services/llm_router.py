@@ -32,7 +32,7 @@ _503_RETRY_BACKOFFS: tuple[tuple[float, float, float], ...] = (
     (1.2, 0.1, 0.4),
     (2.5, 0.1, 0.5),
 )
-_503_RETRY_BUDGET_SECONDS = 42.0
+_503_RETRY_BUDGET_SECONDS = 65.0
 
 _UNSUPPORTED_GEMINI_SCHEMA_KEYS = frozenset(
     {
@@ -419,12 +419,62 @@ def _build_gemini_generation_config(
     return config
 
 
+def _describe_thinking_config(gen_config: Any) -> str:
+    if not isinstance(gen_config, dict):
+        return "none"
+    tc = gen_config.get("thinkingConfig")
+    if not isinstance(tc, dict):
+        return "default"
+    if "thinkingLevel" in tc:
+        return f"level:{tc['thinkingLevel']}"
+    if "thinkingBudget" in tc:
+        return f"budget:{tc['thinkingBudget']}"
+    return "custom"
+
+
+def _extract_gemini_finish_reason(payload: dict[str, Any]) -> Optional[str]:
+    candidates = payload.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        return None
+    cand = candidates[0]
+    if isinstance(cand, dict) and isinstance(cand.get("finishReason"), str):
+        return cand["finishReason"]
+    return None
+
+
+def _extract_gemini_part_counts(payload: dict[str, Any]) -> tuple[str, int]:
+    candidates = payload.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        return ("", 0)
+    content = candidates[0].get("content") if isinstance(candidates[0], dict) else {}
+    parts = content.get("parts") if isinstance(content, dict) else []
+    if not isinstance(parts, list):
+        return ("", 0)
+    text_pieces: list[str] = []
+    thought_chars = 0
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        text = part.get("text")
+        if not isinstance(text, str):
+            continue
+        if part.get("thought"):
+            thought_chars += len(text)
+        else:
+            text_pieces.append(text)
+    return ("".join(text_pieces), thought_chars)
+
+
 async def _call_gemini_stream(
     client: httpx.AsyncClient,
     *,
     api_key: str,
     model: str,
     body: dict[str, Any],
+    read_mode: str = "fast",
+    req_id: str = "-",
+    img_kb: float = 0.0,
+    state: Optional[dict[str, str]] = None,
 ) -> str:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse"
     headers = {
@@ -432,12 +482,40 @@ async def _call_gemini_stream(
         "Content-Type": "application/json",
     }
 
+    stage_state = state if state is not None else {"stage": "connecting"}
     model_key = model.lower()
     gen_config = body.get("generationConfig")
     # Allow fallback: strip unsupported responseJsonSchema, or step down/strip thinkingConfig.
-    for _attempt in range(4):
+    for attempt_idx in range(1, 5):
+        t_attempt = time.monotonic()
+        stage_state["stage"] = "waiting_headers"
+        thinking_label = _describe_thinking_config(gen_config)
+        schema_label = (
+            "on"
+            if isinstance(gen_config, dict) and "responseJsonSchema" in gen_config
+            else "off"
+        )
+        logger.info(
+            "llm_dispatch req_id=%s provider=gemini model=%s mode=%s attempt=%d img_kb=%.1f thinking=%s schema=%s",
+            req_id,
+            model,
+            read_mode,
+            attempt_idx,
+            img_kb,
+            thinking_label,
+            schema_label,
+        )
         async with client.stream("POST", url, headers=headers, json=body) as response:
+            ttfb_ms = round((time.monotonic() - t_attempt) * 1000.0)
+            logger.info(
+                "llm_headers req_id=%s model=%s status=%d ttfb_ms=%d",
+                req_id,
+                model,
+                response.status_code,
+                ttfb_ms,
+            )
             if not response.is_success:
+                stage_state["stage"] = "streaming_body"
                 raw_err = (await response.aread()).decode("utf-8", errors="replace")
                 parsed_err = _extract_error_message_from_text(raw_err)
                 short_reason = " ".join(redact_secret(parsed_err, api_key).split())[:180]
@@ -448,7 +526,11 @@ async def _call_gemini_stream(
                     and _is_schema_param_error(parsed_err)
                 ):
                     logger.warning(
-                        "gemini_400_retry model=%s reason=%s", model, short_reason
+                        "llm_400_retry req_id=%s model=%s reason=%s stripped=%s",
+                        req_id,
+                        model,
+                        short_reason,
+                        "responseJsonSchema",
                     )
                     _MODEL_FEATURE_FLAGS.setdefault(model_key, set()).add(
                         "no_response_json_schema"
@@ -461,13 +543,24 @@ async def _call_gemini_stream(
                     and "thinkingConfig" in gen_config
                     and _is_thinking_param_error(parsed_err)
                 ):
-                    logger.warning(
-                        "gemini_400_retry model=%s reason=%s", model, short_reason
-                    )
                     current_tc = gen_config["thinkingConfig"]
                     if isinstance(current_tc, dict) and current_tc.get("thinkingLevel") == "minimal":
+                        logger.warning(
+                            "llm_400_retry req_id=%s model=%s reason=%s stripped=%s",
+                            req_id,
+                            model,
+                            short_reason,
+                            "thinkingLevel:minimal->low",
+                        )
                         gen_config["thinkingConfig"] = {"thinkingLevel": "low"}
                         continue
+                    logger.warning(
+                        "llm_400_retry req_id=%s model=%s reason=%s stripped=%s",
+                        req_id,
+                        model,
+                        short_reason,
+                        "thinkingConfig",
+                    )
                     _MODEL_FEATURE_FLAGS.setdefault(model_key, set()).add(
                         "no_thinking_config"
                     )
@@ -475,13 +568,45 @@ async def _call_gemini_stream(
                     continue
                 _raise_for_status(response, api_key, model=model, error_text=parsed_err)
 
+            stage_state["stage"] = "streaming_body"
             content_type = response.headers.get("content-type", "").lower()
             if "application/json" in content_type:
                 raw_json = (await response.aread()).decode("utf-8", errors="replace")
                 payload = json.loads(raw_json)
-                return _extract_gemini_text(payload)
+                text_piece, thought_chars = (
+                    _extract_gemini_part_counts(payload)
+                    if isinstance(payload, dict)
+                    else ("", 0)
+                )
+                finish_reason = (
+                    _extract_gemini_finish_reason(payload)
+                    if isinstance(payload, dict)
+                    else None
+                ) or "unknown"
+                if text_piece or thought_chars > 0:
+                    logger.info(
+                        "llm_first_chunk req_id=%s model=%s first_chunk_ms=%d",
+                        req_id,
+                        model,
+                        round((time.monotonic() - t_attempt) * 1000.0),
+                    )
+                final_text = _extract_gemini_text(payload) if isinstance(payload, dict) else ""
+                logger.info(
+                    "llm_stream_done req_id=%s model=%s total_ms=%d text_chars=%d thought_chars=%d finish_reason=%s",
+                    req_id,
+                    model,
+                    round((time.monotonic() - t_attempt) * 1000.0),
+                    len(final_text),
+                    thought_chars,
+                    finish_reason,
+                )
+                return final_text
 
             chunks: list[str] = []
+            thought_chars_total = 0
+            text_chars_total = 0
+            first_chunk_logged = False
+            finish_reason = "unknown"
             async for line in response.aiter_lines():
                 stripped = line.strip()
                 if not stripped or stripped.startswith(":"):
@@ -493,10 +618,33 @@ async def _call_gemini_stream(
                     break
                 chunk_payload = json.loads(data_str)
                 if isinstance(chunk_payload, dict):
-                    piece = _extract_gemini_sse_chunk(chunk_payload)
+                    piece, piece_thought_chars = _extract_gemini_part_counts(chunk_payload)
+                    chunk_finish = _extract_gemini_finish_reason(chunk_payload)
+                    if chunk_finish:
+                        finish_reason = chunk_finish
+                    if (piece or piece_thought_chars > 0) and not first_chunk_logged:
+                        logger.info(
+                            "llm_first_chunk req_id=%s model=%s first_chunk_ms=%d",
+                            req_id,
+                            model,
+                            round((time.monotonic() - t_attempt) * 1000.0),
+                        )
+                        first_chunk_logged = True
+                    thought_chars_total += piece_thought_chars
                     if piece:
                         chunks.append(piece)
-            return "".join(chunks).strip()
+                        text_chars_total += len(piece)
+            final_text = "".join(chunks).strip()
+            logger.info(
+                "llm_stream_done req_id=%s model=%s total_ms=%d text_chars=%d thought_chars=%d finish_reason=%s",
+                req_id,
+                model,
+                round((time.monotonic() - t_attempt) * 1000.0),
+                text_chars_total,
+                thought_chars_total,
+                finish_reason,
+            )
+            return final_text
 
     raise LLMProviderError(400, f"Gemini rejected thinking configuration for {model}", secret=api_key)
 
@@ -514,6 +662,8 @@ async def _invoke_provider(
     json_mode: bool = True,
     read_mode: str = "fast",
     read_timeout: Optional[float] = None,
+    req_id: str = "-",
+    is_repair: bool = False,
 ) -> str:
     normalized = provider.strip().lower()
     mode = _normalize_read_mode(read_mode)
@@ -521,20 +671,22 @@ async def _invoke_provider(
     if read_timeout is not None:
         effective_read_timeout = read_timeout
     elif on_vercel:
-        effective_read_timeout = 50.0 if mode == "fast" else 55.0
+        effective_read_timeout = 75.0 if mode == "fast" else 105.0
     else:
-        effective_read_timeout = 60.0 if mode == "fast" else 115.0
+        effective_read_timeout = 75.0 if mode == "fast" else 120.0
 
     timeout = httpx.Timeout(
-        connect=10.0 if on_vercel else 15.0,
+        connect=12.0 if on_vercel else 15.0,
         read=effective_read_timeout,
-        write=15.0 if on_vercel else 20.0,
-        pool=10.0 if on_vercel else 15.0,
+        write=20.0,
+        pool=12.0 if on_vercel else 15.0,
     )
     max_tokens = 8192 if mode == "fast" else 16384
+    img_kb = (len(image_b64) * 3.0 / 4.0) / 1024.0 if image_b64 else 0.0
     started_at = time.monotonic()
 
     for retry_attempt in range(len(_503_RETRY_BACKOFFS) + 1):
+        state: dict[str, str] = {"stage": "repairing_json" if is_repair else "connecting"}
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 if normalized == "gemini":
@@ -557,6 +709,10 @@ async def _invoke_provider(
                         api_key=api_key,
                         model=model,
                         body=body,
+                        read_mode=mode,
+                        req_id=req_id,
+                        img_kb=img_kb,
+                        state=state,
                     )
 
                 if normalized in ("openai", "openrouter"):
@@ -594,9 +750,46 @@ async def _invoke_provider(
                     }
                     if json_mode:
                         body["response_format"] = {"type": "json_object"}
+                    state["stage"] = "repairing_json" if is_repair else "waiting_headers"
+                    t_req = time.monotonic()
+                    logger.info(
+                        "llm_dispatch req_id=%s provider=%s model=%s mode=%s attempt=%d img_kb=%.1f thinking=default schema=%s",
+                        req_id,
+                        normalized,
+                        model,
+                        mode,
+                        retry_attempt + 1,
+                        img_kb,
+                        "on" if json_mode else "off",
+                    )
                     response = await client.post(url, headers=headers, json=body)
+                    ttfb_ms = round((time.monotonic() - t_req) * 1000.0)
+                    logger.info(
+                        "llm_headers req_id=%s model=%s status=%d ttfb_ms=%d",
+                        req_id,
+                        model,
+                        response.status_code,
+                        ttfb_ms,
+                    )
                     _raise_for_status(response, api_key, model=model)
-                    return _extract_openai_text(response.json())
+                    state["stage"] = "streaming_body"
+                    payload = response.json()
+                    text_out = _extract_openai_text(payload)
+                    choices = payload.get("choices") if isinstance(payload, dict) else None
+                    finish_reason = (
+                        choices[0].get("finish_reason")
+                        if isinstance(choices, list) and choices and isinstance(choices[0], dict)
+                        else "unknown"
+                    )
+                    logger.info(
+                        "llm_stream_done req_id=%s model=%s total_ms=%d text_chars=%d thought_chars=0 finish_reason=%s",
+                        req_id,
+                        model,
+                        round((time.monotonic() - t_req) * 1000.0),
+                        len(text_out),
+                        finish_reason or "unknown",
+                    )
+                    return text_out
 
                 if normalized == "anthropic":
                     url = "https://api.anthropic.com/v1/messages"
@@ -624,9 +817,41 @@ async def _invoke_provider(
                         "system": system_prompt,
                         "messages": [{"role": "user", "content": content_blocks}],
                     }
+                    state["stage"] = "repairing_json" if is_repair else "waiting_headers"
+                    t_req = time.monotonic()
+                    logger.info(
+                        "llm_dispatch req_id=%s provider=anthropic model=%s mode=%s attempt=%d img_kb=%.1f thinking=default schema=off",
+                        req_id,
+                        model,
+                        mode,
+                        retry_attempt + 1,
+                        img_kb,
+                    )
                     response = await client.post(url, headers=headers, json=body)
+                    ttfb_ms = round((time.monotonic() - t_req) * 1000.0)
+                    logger.info(
+                        "llm_headers req_id=%s model=%s status=%d ttfb_ms=%d",
+                        req_id,
+                        model,
+                        response.status_code,
+                        ttfb_ms,
+                    )
                     _raise_for_status(response, api_key, model=model)
-                    return _extract_anthropic_text(response.json())
+                    state["stage"] = "streaming_body"
+                    payload = response.json()
+                    text_out = _extract_anthropic_text(payload)
+                    finish_reason = (
+                        payload.get("stop_reason") if isinstance(payload, dict) else None
+                    ) or "unknown"
+                    logger.info(
+                        "llm_stream_done req_id=%s model=%s total_ms=%d text_chars=%d thought_chars=0 finish_reason=%s",
+                        req_id,
+                        model,
+                        round((time.monotonic() - t_req) * 1000.0),
+                        len(text_out),
+                        finish_reason,
+                    )
+                    return text_out
 
                 raise LLMProviderError(400, f"Unsupported provider '{provider}'", secret=api_key)
         except LLMProviderError as exc:
@@ -639,49 +864,88 @@ async def _invoke_provider(
                     base_delay, jitter_min, jitter_max = _503_RETRY_BACKOFFS[retry_attempt]
                     delay = base_delay + random.uniform(jitter_min, jitter_max)
                     logger.warning(
-                        "llm_503_retry provider=%s model=%s attempt=%d delay=%.2fs elapsed=%.2fs",
+                        "llm_503_retry req_id=%s provider=%s model=%s attempt=%d sleep_s=%.2f elapsed_ms=%d",
+                        req_id,
                         normalized,
                         model,
                         retry_attempt + 1,
                         delay,
-                        elapsed,
+                        round(elapsed * 1000.0),
                     )
                     await asyncio.sleep(delay)
                     continue
                 raise LLMProviderError(
                     503,
-                    f"Provider is temporarily overloaded (503) on {model}. Tap Retry in a few seconds.",
+                    f"Provider is temporarily overloaded (503) on {model}. Tap Retry in a few seconds. [ref:{req_id}]",
                     secret=api_key,
                 ) from exc
             raise
         except httpx.TimeoutException as exc:
+            elapsed_ms = round((time.monotonic() - started_at) * 1000.0)
+            elapsed_s = elapsed_ms / 1000.0
+            stage = state["stage"]
+            logger.warning(
+                "llm_timeout req_id=%s model=%s mode=%s stage=%s elapsed_ms=%d exc=%s",
+                req_id,
+                model,
+                mode,
+                stage,
+                elapsed_ms,
+                type(exc).__name__,
+            )
             if mode == "deep":
                 timeout_msg = (
-                    f"LLM provider timed out waiting for {model} (deep mode). "
-                    "Tap Retry or switch to Fast mode."
+                    f"Timed out on {model} (deep, {stage} after {elapsed_s:.1f}s). "
+                    f"Tap Retry or try Fast mode [ref:{req_id}]"
                 )
             else:
                 timeout_msg = (
-                    f"LLM provider timed out waiting for {model} (fast mode). "
-                    "Tap Retry — Google's servers are responding slowly right now."
+                    f"Timed out on {model} (fast, {stage} after {elapsed_s:.1f}s). "
+                    f"Tap Retry [ref:{req_id}]"
                 )
             raise LLMProviderError(504, timeout_msg, secret=api_key) from exc
-        except httpx.HTTPError as exc:
+        except httpx.RequestError as exc:
+            elapsed_ms = round((time.monotonic() - started_at) * 1000.0)
+            stage = state["stage"]
+            logger.warning(
+                "llm_network_error req_id=%s model=%s stage=%s elapsed_ms=%d exc=%s",
+                req_id,
+                model,
+                stage,
+                elapsed_ms,
+                type(exc).__name__,
+            )
             raise LLMProviderError(
                 502,
-                f"Network error reaching {normalized} ({type(exc).__name__})",
+                f"Network error reaching {normalized} ({type(exc).__name__} during {stage}). [ref:{req_id}]",
+                secret=api_key,
+            ) from exc
+        except httpx.HTTPError as exc:
+            elapsed_ms = round((time.monotonic() - started_at) * 1000.0)
+            stage = state["stage"]
+            logger.warning(
+                "llm_network_error req_id=%s model=%s stage=%s elapsed_ms=%d exc=%s",
+                req_id,
+                model,
+                stage,
+                elapsed_ms,
+                type(exc).__name__,
+            )
+            raise LLMProviderError(
+                502,
+                f"Network error reaching {normalized} ({type(exc).__name__}). [ref:{req_id}]",
                 secret=api_key,
             ) from exc
         except ValueError as exc:
             raise LLMProviderError(
                 502,
-                f"Invalid JSON envelope from provider: {exc}",
+                f"Invalid JSON envelope from provider: {exc} [ref:{req_id}]",
                 secret=api_key,
             ) from exc
 
     raise LLMProviderError(
         503,
-        f"Provider is temporarily overloaded (503) on {model}. Tap Retry in a few seconds.",
+        f"Provider is temporarily overloaded (503) on {model}. Tap Retry in a few seconds. [ref:{req_id}]",
         secret=api_key,
     )
 
@@ -701,6 +965,7 @@ async def extract_prescription_with_meta(
     base_url: Optional[str] = None,
     read_mode: str = "fast",
     corrections: Optional[list[dict[str, Any]]] = None,
+    req_id: str = "-",
 ) -> tuple[PrescriptionExtractionResponse, bool]:
     """Extract and validate a structured prescription, returning (result, repair_retried)."""
     mode = _normalize_read_mode(read_mode)
@@ -718,6 +983,7 @@ async def extract_prescription_with_meta(
         mime_type=mime_type,
         json_mode=True,
         read_mode=mode,
+        req_id=req_id,
     )
 
     try:
@@ -738,7 +1004,9 @@ async def extract_prescription_with_meta(
             mime_type=None,
             json_mode=True,
             read_mode="fast",
-            read_timeout=20.0 if is_vercel() else 35.0,
+            read_timeout=25.0 if is_vercel() else 35.0,
+            req_id=req_id,
+            is_repair=True,
         )
         try:
             return _parse_prescription(repaired_output), True
@@ -759,6 +1027,7 @@ async def extract_prescription(
     base_url: Optional[str] = None,
     read_mode: str = "fast",
     corrections: Optional[list[dict[str, Any]]] = None,
+    req_id: str = "-",
 ) -> PrescriptionExtractionResponse:
     """Extract and validate a structured prescription with at most 1 repair retry."""
     result, _repair_retried = await extract_prescription_with_meta(
@@ -770,6 +1039,7 @@ async def extract_prescription(
         base_url=base_url,
         read_mode=read_mode,
         corrections=corrections,
+        req_id=req_id,
     )
     return result
 

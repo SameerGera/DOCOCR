@@ -303,6 +303,8 @@ export interface ExtractMeta {
   repairRetried?: boolean;
   correctionsApplied?: number;
   autoFixesTriggered?: number;
+  requestId?: string;
+  trace?: string;
 }
 
 export interface ExtractResult {

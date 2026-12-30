@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import sys
 import time
 from collections import defaultdict, deque
 from collections.abc import AsyncIterator
@@ -34,6 +35,16 @@ from app.routers import auth, corrections, patients, prescriptions, settings
 from app.schemas import HealthResponse
 from app.services.llm_router import LLMProviderError
 from app.services.preprocessor import ImageValidationError
+
+app_logger = logging.getLogger("app")
+app_logger.setLevel(logging.INFO)
+if not app_logger.handlers:
+    _stdout_handler = logging.StreamHandler(sys.stdout)
+    _stdout_handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+    )
+    app_logger.addHandler(_stdout_handler)
+app_logger.propagate = False
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +183,8 @@ app.add_middleware(
         "X-Repair-Retried",
         "X-Corrections-Applied",
         "X-Auto-Fixes-Triggered",
+        "X-Request-Id",
+        "X-Extract-Trace",
     ],
 )
 

@@ -278,7 +278,7 @@ export async function extractPrescription(
     formData.append('base_url', options.base_url);
   }
 
-  const timeoutMs = mode === 'deep' ? 125_000 : 65_000;
+  const timeoutMs = mode === 'deep' ? 118_000 : 85_000;
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
 
@@ -356,6 +356,8 @@ export async function extractPrescription(
     repairRetried: response.headers.get('X-Repair-Retried') === 'true',
     correctionsApplied: parseOptionalInt(response.headers.get('X-Corrections-Applied')),
     autoFixesTriggered: parseOptionalInt(response.headers.get('X-Auto-Fixes-Triggered')),
+    requestId: response.headers.get('X-Request-Id') ?? undefined,
+    trace: response.headers.get('X-Extract-Trace') ?? undefined,
   };
 
   return {

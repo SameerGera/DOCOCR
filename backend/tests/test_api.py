@@ -207,7 +207,9 @@ def test_extract_maps_llm_provider_errors(
         files={"file": ("rx.jpg", _sample_jpeg_bytes(), "image/jpeg")},
     )
     assert res.status_code == status_code
-    assert res.json() == {"detail": detail}
+    body_detail = res.json()["detail"]
+    assert body_detail.startswith(detail)
+    assert "[ref:" in body_detail and body_detail.endswith("]")
 
 
 def test_list_models_endpoint_uses_saved_key_and_400_when_missing(
