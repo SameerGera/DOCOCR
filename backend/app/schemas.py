@@ -2,12 +2,59 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 ProviderType = Literal["gemini", "openai", "anthropic", "openrouter"]
-ConfidenceLevel = Literal["high", "medium", "low"]
+
+
+def _normalize_confidence(value: Any) -> str:
+    if value is None:
+        return "high"
+    cleaned = str(value).strip().lower()
+    if not cleaned:
+        return "high"
+    if cleaned in ("high", "medium", "low"):
+        return cleaned
+    return "medium"
+
+
+def _none_to_empty_str(value: Any) -> str:
+    if value is None:
+        return ""
+    return str(value)
+
+
+def _none_to_empty_list(value: Any) -> Any:
+    if value is None:
+        return []
+    return value
+
+
+def _none_to_empty_dict(value: Any) -> Any:
+    if value is None:
+        return {}
+    return value
+
+
+def _none_to_false(value: Any) -> Any:
+    if value is None:
+        return False
+    return value
+
+
+def _normalize_med_name(value: Any) -> str:
+    if value is None:
+        return "[ILLEGIBLE]"
+    cleaned = str(value).strip()
+    return cleaned or "[ILLEGIBLE]"
+
+
+ConfidenceLevel = Annotated[
+    Literal["high", "medium", "low"],
+    BeforeValidator(_normalize_confidence),
+]
 
 
 class DoctorInfo(BaseModel):
@@ -23,13 +70,13 @@ class PatientInfo(BaseModel):
 
 
 class ClinicalInfo(BaseModel):
-    vitals_and_complaints: str = ""
-    diagnosis: str = ""
+    vitals_and_complaints: Annotated[str, BeforeValidator(_none_to_empty_str)] = ""
+    diagnosis: Annotated[str, BeforeValidator(_none_to_empty_str)] = ""
 
 
 class MedicationItem(BaseModel):
     form: Optional[str] = None
-    name: str
+    name: Annotated[str, BeforeValidator(_normalize_med_name)] = "[ILLEGIBLE]"
     generic_composition: Optional[str] = None
     strength: Optional[str] = None
     dosage_pattern: Optional[str] = None
@@ -37,21 +84,33 @@ class MedicationItem(BaseModel):
     timing: Optional[str] = None
     duration: Optional[str] = None
     instructions: Optional[str] = None
-    confidence: ConfidenceLevel = "medium"
-    needs_review: bool = False
+    confidence: ConfidenceLevel = "high"
+    needs_review: Annotated[bool, BeforeValidator(_none_to_false)] = False
     uncertainty_note: Optional[str] = None
 
 
 class PrescriptionExtractionResponse(BaseModel):
-    raw_transcription: str = ""
-    overall_confidence: ConfidenceLevel = "medium"
-    doctor_info: DoctorInfo = Field(default_factory=DoctorInfo)
-    patient: PatientInfo = Field(default_factory=PatientInfo)
-    clinical: ClinicalInfo = Field(default_factory=ClinicalInfo)
-    medications: list[MedicationItem] = Field(default_factory=list)
-    investigations_ordered: list[str] = Field(default_factory=list)
-    advice_and_followup: str = ""
-    unclear_or_missed_notes: list[str] = Field(default_factory=list)
+    raw_transcription: Annotated[str, BeforeValidator(_none_to_empty_str)] = ""
+    overall_confidence: ConfidenceLevel = "high"
+    doctor_info: Annotated[DoctorInfo, BeforeValidator(_none_to_empty_dict)] = Field(
+        default_factory=DoctorInfo
+    )
+    patient: Annotated[PatientInfo, BeforeValidator(_none_to_empty_dict)] = Field(
+        default_factory=PatientInfo
+    )
+    clinical: Annotated[ClinicalInfo, BeforeValidator(_none_to_empty_dict)] = Field(
+        default_factory=ClinicalInfo
+    )
+    medications: Annotated[list[MedicationItem], BeforeValidator(_none_to_empty_list)] = Field(
+        default_factory=list
+    )
+    investigations_ordered: Annotated[list[str], BeforeValidator(_none_to_empty_list)] = Field(
+        default_factory=list
+    )
+    advice_and_followup: Annotated[str, BeforeValidator(_none_to_empty_str)] = ""
+    unclear_or_missed_notes: Annotated[list[str], BeforeValidator(_none_to_empty_list)] = Field(
+        default_factory=list
+    )
 
 
 class PrescriptionRecord(PrescriptionExtractionResponse):
@@ -129,3 +188,22 @@ class UpdateModelRequest(BaseModel):
     model_name: str = Field(..., min_length=1)
     base_url: Optional[str] = None
     set_active: bool = True
+
+
+class PatientHistoryGroup(BaseModel):
+    patient_key: str
+    patient_name: str
+    age_sex: Optional[str] = None
+    visit_count: int
+    last_visit_date: Optional[str] = None
+    latest_diagnosis: str = ""
+    latest_updated_at: str
+    medications_preview: list[str] = Field(default_factory=list)
+
+
+class PatientVisitsResponse(BaseModel):
+    patient_key: str
+    patient_name: str
+    age_sex: Optional[str] = None
+    visit_count: int
+    visits: list[PrescriptionRecord]

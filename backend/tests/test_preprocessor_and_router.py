@@ -108,8 +108,8 @@ def test_preprocessor_resizes_3000x2000_rgb_preserving_aspect_and_mode() -> None
     assert len(b64_str) > 0
     with Image.open(BytesIO(out_bytes)) as img:
         assert img.mode == "RGB"
-        assert max(img.size) == 2048
-        assert img.size == (2048, 1365)
+        assert max(img.size) == 1280
+        assert img.size == (1280, 853)
 
 
 def test_preprocessor_rejects_oversized_payload_413() -> None:
@@ -371,3 +371,254 @@ async def test_list_anthropic_models_sorted_newest_first(
         "claude-3-5-sonnet-20241022",
     ]
     assert models[0]["display_name"] == "Claude Sonnet 4.5"
+
+
+@pytest.mark.asyncio
+async def test_list_gemini_models_filters_image_omni_customtools_argon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.llm_router import list_provider_models
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {
+                        "name": "models/gemini-3.1-flash-image",
+                        "displayName": "Nano Banana Flash Image",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-3-pro-image",
+                        "displayName": "Nano Banana Pro Image",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-omni-1.2-flash",
+                        "displayName": "Gemini Omni 1.2",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-3.1-pro-preview-customtools",
+                        "displayName": "Gemini 3.1 Pro Custom Tools",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-4-argon",
+                        "displayName": "Gemini 4 Argon",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-2.5-pro",
+                        "displayName": "Gemini 2.5 Pro",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-2.5-flash",
+                        "displayName": "Gemini 2.5 Flash",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-3.8-flash",
+                        "displayName": "Gemini 3.8 Flash",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                ]
+            },
+        )
+
+    _install_mock_httpx(monkeypatch, handler)
+    models = await list_provider_models("gemini", "AIzaSyFilterTest")
+    ids = [m["id"] for m in models]
+    assert ids == ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-pro"]
+
+
+@pytest.mark.asyncio
+async def test_gemini_fast_mode_thinking_config_and_no_raw_transcription_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_bodies: list[dict[str, Any]] = []
+    compact_json = json.dumps({"medications": [{"name": "Dolo 650"}]})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_bodies.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": compact_json}]}}]},
+        )
+
+    _install_mock_httpx(monkeypatch, handler)
+    await extract_prescription(
+        image_b64="ZmFrZQ==",
+        mime_type="image/jpeg",
+        provider="gemini",
+        api_key="AIzaSyFastTestKey",
+        model="gemini-2.5-flash",
+        read_mode="fast",
+    )
+    await extract_prescription(
+        image_b64="ZmFrZQ==",
+        mime_type="image/jpeg",
+        provider="gemini",
+        api_key="AIzaSyFastTestKey",
+        model="gemini-3.8-flash",
+        read_mode="fast",
+    )
+
+    cfg_25 = captured_bodies[0]["generationConfig"]
+    assert cfg_25["thinkingConfig"] == {"thinkingBudget": 0}
+    assert cfg_25["maxOutputTokens"] == 2048
+    sys_text = captured_bodies[0]["systemInstruction"]["parts"][0]["text"]
+    assert 'DO NOT generate "raw_transcription"' in sys_text
+
+    cfg_38 = captured_bodies[1]["generationConfig"]
+    assert cfg_38["thinkingConfig"] == {"thinkingLevel": "minimal"}
+
+
+@pytest.mark.asyncio
+async def test_gemini_sse_stream_concatenates_chunks_and_skips_thoughts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sse_payload = (
+        'data: {"candidates":[{"content":{"parts":[{"text":"hidden chain","thought":true}]}}]}\n\n'
+        'data: {"candidates":[{"content":{"parts":[{"text":"{\\"patient\\":{\\"name\\":\\"Anita\\"},"}]}}]}\n\n'
+        'data: {"candidates":[{"content":{"parts":[{"text":"\\"medications\\":[{\\"name\\":\\"Azithral\\"}]}"}]}}]}\n\n'
+        "data: [DONE]\n\n"
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=sse_payload.encode("utf-8"),
+        )
+
+    _install_mock_httpx(monkeypatch, handler)
+    result = await extract_prescription(
+        image_b64="ZmFrZQ==",
+        mime_type="image/jpeg",
+        provider="gemini",
+        api_key="AIzaSySSETestKey",
+        model="gemini-2.5-flash",
+        read_mode="fast",
+    )
+    assert result.patient.name == "Anita"
+    assert result.medications[0].name == "Azithral"
+
+
+@pytest.mark.asyncio
+async def test_gemini_thinking_level_fallback_minimal_to_low_to_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempts: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        attempts.append(body.get("generationConfig", {}))
+        if len(attempts) == 1:
+            return httpx.Response(
+                400,
+                json={"error": {"message": "Unsupported thinkingLevel: minimal"}},
+            )
+        if len(attempts) == 2:
+            return httpx.Response(
+                400,
+                json={"error": {"message": "thinkingConfig is not supported for this model"}},
+            )
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": '{"medications":[{"name":"Crocin"}]}'}]}}]},
+        )
+
+    _install_mock_httpx(monkeypatch, handler)
+    result = await extract_prescription(
+        image_b64="ZmFrZQ==",
+        mime_type="image/jpeg",
+        provider="gemini",
+        api_key="AIzaSyFallbackTestKey",
+        model="gemini-3.8-flash",
+        read_mode="fast",
+    )
+    assert result.medications[0].name == "Crocin"
+    assert attempts[0]["thinkingConfig"] == {"thinkingLevel": "minimal"}
+    assert attempts[1]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert "thinkingConfig" not in attempts[2]
+
+
+@pytest.mark.asyncio
+async def test_timeout_raises_504(monkeypatch: pytest.MonkeyPatch) -> None:
+    def timeout_handler(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out")
+
+    _install_mock_httpx(monkeypatch, timeout_handler)
+    with pytest.raises(LLMProviderError) as timeout_exc:
+        await extract_prescription(
+            image_b64="ZmFrZQ==",
+            mime_type="image/jpeg",
+            provider="gemini",
+            api_key="AIzaSyTimeoutKey",
+            model="gemini-2.5-flash",
+        )
+    assert timeout_exc.value.status_code == 504
+
+
+@pytest.mark.asyncio
+async def test_http_503_raises_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    def overloaded_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"error": {"message": "Service overloaded"}})
+
+    _install_mock_httpx(monkeypatch, overloaded_handler)
+    with pytest.raises(LLMProviderError) as overload_exc:
+        await extract_prescription(
+            image_b64="ZmFrZQ==",
+            mime_type="image/jpeg",
+            provider="gemini",
+            api_key="AIzaSyOverloadKey",
+            model="gemini-2.5-flash",
+        )
+    assert overload_exc.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_compact_json_omitting_nulls_and_capitalized_confidence_no_repair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.llm_router import extract_prescription_with_meta
+
+    calls = 0
+    compact = json.dumps(
+        {
+            "overall_confidence": "High",
+            "patient": {"name": "Suresh"},
+            "clinical": {"diagnosis": None},
+            "medications": [
+                {"name": "Pantocid 40", "confidence": "High"},
+                {"name": None},
+            ],
+        }
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": compact}]}}]},
+        )
+
+    _install_mock_httpx(monkeypatch, handler)
+    result, repair_retried = await extract_prescription_with_meta(
+        image_b64="ZmFrZQ==",
+        mime_type="image/jpeg",
+        provider="gemini",
+        api_key="AIzaSyCompactKey",
+        model="gemini-2.5-flash",
+        read_mode="fast",
+    )
+    assert calls == 1
+    assert repair_retried is False
+    assert result.overall_confidence == "high"
+    assert result.clinical.diagnosis == ""
+    assert result.medications[0].confidence == "high"
+    assert result.medications[1].name == "[ILLEGIBLE]"

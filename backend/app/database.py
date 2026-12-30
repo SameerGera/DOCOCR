@@ -586,3 +586,30 @@ async def delete_prescription(prescription_id: int) -> bool:
         cursor = await conn.execute(sql, (prescription_id,))
         await conn.commit()
         return cursor.rowcount > 0
+
+
+async def list_all_prescription_records() -> list[PrescriptionRecord]:
+    """Load all full prescription records ordered newest first (updated_at DESC, id DESC)."""
+    await ensure_db_initialized()
+    sql = """
+        SELECT id, payload_json, created_at, updated_at
+        FROM prescriptions
+        ORDER BY updated_at DESC, id DESC
+    """
+
+    if is_turso_enabled():
+        results = await _turso_pipeline([(sql, [])])
+        rows: list[Mapping[str, Any]] = results[0]["rows"]
+    else:
+        async with _open_db() as conn:
+            cursor = await conn.execute(sql)
+            rows = list(await cursor.fetchall())
+
+    records: list[PrescriptionRecord] = []
+    for row in rows:
+        try:
+            records.append(_row_to_record(row))
+        except Exception:
+            # Skip any corrupt legacy payload instead of breaking the whole directory.
+            continue
+    return records

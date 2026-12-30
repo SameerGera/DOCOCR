@@ -12,8 +12,10 @@ from pillow_heif import register_heif_opener
 register_heif_opener()
 
 MAX_FILE_BYTES = 15 * 1024 * 1024
-MAX_IMAGE_EDGE = 2048
+FAST_PASSTHROUGH_BYTES = 450_000
+MAX_IMAGE_EDGE = 1280
 ALLOWED_FORMATS = {"JPEG", "PNG", "WEBP", "HEIF", "HEIC"}
+_EXIF_ORIENTATION_TAG = 274
 
 
 class ImageValidationError(Exception):
@@ -28,6 +30,8 @@ class ImageValidationError(Exception):
 def preprocess_image(
     raw_bytes: bytes,
     content_type: Optional[str] = None,
+    max_dimension: int = MAX_IMAGE_EDGE,
+    read_mode: str = "fast",
 ) -> tuple[bytes, str, str]:
     """Validate, EXIF-orient, resize, enhance in RGB, and JPEG-encode an image."""
     _ = content_type
@@ -44,6 +48,21 @@ def preprocess_image(
                 422,
                 f"Unsupported image format '{img_format or 'unknown'}'. Allowed: JPEG, PNG, WEBP, HEIF, HEIC.",
             )
+
+        # Fast-path: skip redundant PIL re-encode for already-compact, correctly oriented RGB JPEGs.
+        if (
+            read_mode == "fast"
+            and img_format == "JPEG"
+            and img.mode == "RGB"
+            and len(raw_bytes) <= FAST_PASSTHROUGH_BYTES
+            and max(img.size) <= max_dimension
+        ):
+            orientation = img.getexif().get(_EXIF_ORIENTATION_TAG)
+            if orientation in (None, 1):
+                img.load()
+                b64_str = base64.b64encode(raw_bytes).decode("ascii")
+                return raw_bytes, "image/jpeg", b64_str
+
         img.load()
     except ImageValidationError:
         raise
@@ -59,14 +78,14 @@ def preprocess_image(
     elif img.mode != "RGB":
         img = img.convert("RGB")
 
-    if max(img.size) > MAX_IMAGE_EDGE:
-        img.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
+    if max(img.size) > max_dimension:
+        img.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
 
     img = ImageOps.autocontrast(img, cutoff=1)
     img = img.filter(ImageFilter.UnsharpMask(radius=1.2, percent=110, threshold=3))
 
     buf = BytesIO()
-    img.save(buf, format="JPEG", quality=90, subsampling=0, optimize=True)
+    img.save(buf, format="JPEG", quality=84, optimize=True)
     out_bytes = buf.getvalue()
     b64_str = base64.b64encode(out_bytes).decode("ascii")
     return out_bytes, "image/jpeg", b64_str

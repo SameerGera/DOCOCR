@@ -1,4 +1,5 @@
-const MAX_DIMENSION = 2048;
+export type ReadMode = 'fast' | 'deep';
+
 const FALLBACK_MAX_DIMENSION = 1600;
 const TARGET_MAX_BYTES = 3.5 * 1024 * 1024;
 const HEIC_MAX_BYTES = 4.2 * 1024 * 1024;
@@ -115,7 +116,10 @@ async function decodeImage(
   }
 }
 
-export async function compressPrescriptionImage(file: File): Promise<File> {
+export async function compressPrescriptionImage(
+  file: File,
+  readMode: ReadMode = 'fast'
+): Promise<File> {
   if (isHeicFile(file)) {
     if (file.size <= HEIC_MAX_BYTES) {
       return file;
@@ -125,12 +129,15 @@ export async function compressPrescriptionImage(file: File): Promise<File> {
     );
   }
 
+  const maxDimension = readMode === 'deep' ? 1600 : 1280;
+  const initialQuality = readMode === 'deep' ? 0.85 : 0.8;
+
   const decoded = await decodeImage(file);
   try {
-    const initialSize = computeTargetDimensions(decoded.width, decoded.height, MAX_DIMENSION);
+    const initialSize = computeTargetDimensions(decoded.width, decoded.height, maxDimension);
     const canvas = drawSourceToCanvas(decoded.source, initialSize.width, initialSize.height);
 
-    let blob = await canvasToJpegBlob(canvas, 0.86);
+    let blob = await canvasToJpegBlob(canvas, initialQuality);
     if (blob.size > TARGET_MAX_BYTES) {
       blob = await canvasToJpegBlob(canvas, 0.72);
     }
@@ -139,7 +146,7 @@ export async function compressPrescriptionImage(file: File): Promise<File> {
       const smallerSize = computeTargetDimensions(
         decoded.width,
         decoded.height,
-        FALLBACK_MAX_DIMENSION
+        Math.min(maxDimension, FALLBACK_MAX_DIMENSION)
       );
       const smallerCanvas = drawSourceToCanvas(
         decoded.source,

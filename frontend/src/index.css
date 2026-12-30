@@ -1,5 +1,16 @@
 @import "tailwindcss";
 
+@layer base {
+  html {
+    -webkit-overflow-scrolling: touch;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    overflow-x: hidden;
+  }
+}
+
 @page {
   size: A4;
   margin: 14mm;
@@ -12,6 +23,11 @@
     color: #0f172a !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  nav,
+  .print-hide {
+    display: none !important;
   }
 
   table {

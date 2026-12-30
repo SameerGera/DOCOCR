@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import get_allowed_origins
 from app.database import init_db
-from app.routers import prescriptions, settings
+from app.routers import patients, prescriptions, settings
 from app.services.llm_router import LLMProviderError
 from app.services.preprocessor import ImageValidationError
 
@@ -34,6 +34,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Preprocess-Ms", "X-LLM-Ms", "X-Read-Mode", "X-Repair-Retried"],
 )
 
 
@@ -60,3 +61,4 @@ async def health_check() -> dict[str, str]:
 
 app.include_router(settings.router)
 app.include_router(prescriptions.router)
+app.include_router(patients.router)

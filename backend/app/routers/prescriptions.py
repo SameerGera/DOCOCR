@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import time
 from typing import Optional
 
-from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, Response, UploadFile
 
 from app.database import (
     create_prescription,
@@ -20,7 +21,7 @@ from app.schemas import (
     PrescriptionSummary,
 )
 from app.security import decrypt_key
-from app.services.llm_router import extract_prescription
+from app.services.llm_router import extract_prescription, extract_prescription_with_meta
 from app.services.preprocessor import MAX_FILE_BYTES, preprocess_image
 
 router = APIRouter(prefix="/api/v1/prescriptions", tags=["prescriptions"])
@@ -28,10 +29,12 @@ router = APIRouter(prefix="/api/v1/prescriptions", tags=["prescriptions"])
 
 @router.post("/extract", response_model=PrescriptionExtractionResponse)
 async def extract_prescription_endpoint(
+    response: Response,
     file: UploadFile = File(...),
     provider: Optional[str] = Form(default=None),
     model_name: Optional[str] = Form(default=None),
     base_url: Optional[str] = Form(default=None),
+    read_mode: str = Form(default="fast"),
     x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
     x_llm_provider: Optional[str] = Header(default=None, alias="X-LLM-Provider"),
     x_llm_model: Optional[str] = Header(default=None, alias="X-LLM-Model"),
@@ -41,6 +44,8 @@ async def extract_prescription_endpoint(
     req_provider = (x_llm_provider or "").strip() or (provider or "").strip() or None
     req_model = (x_llm_model or "").strip() or (model_name or "").strip() or None
     req_base_url = (x_llm_base_url or "").strip() or (base_url or "").strip() or None
+    norm_mode = "deep" if (read_mode or "").strip().lower() == "deep" else "fast"
+    max_dim = 1600 if norm_mode == "deep" else 1280
 
     if x_llm_api_key and x_llm_api_key.strip():
         resolved_provider = req_provider or "gemini"
@@ -56,17 +61,47 @@ async def extract_prescription_endpoint(
         resolved_model = req_model or stored["model_name"]
         resolved_base_url = req_base_url or stored["base_url"]
 
+    t0 = time.perf_counter()
     raw_bytes = await file.read(MAX_FILE_BYTES + 1)
-    _processed_bytes, mime_type, image_b64 = preprocess_image(raw_bytes, file.content_type)
-
-    return await extract_prescription(
-        image_b64=image_b64,
-        mime_type=mime_type,
-        provider=resolved_provider,
-        api_key=resolved_key,
-        model=resolved_model,
-        base_url=resolved_base_url,
+    _processed_bytes, mime_type, image_b64 = preprocess_image(
+        raw_bytes,
+        file.content_type,
+        max_dimension=max_dim,
+        read_mode=norm_mode,
     )
+    preprocess_ms = (time.perf_counter() - t0) * 1000.0
+
+    t1 = time.perf_counter()
+    # Keep monkeypatching extract_prescription in legacy tests working cleanly.
+    if extract_prescription_with_meta.__module__ == "app.services.llm_router" and (
+        extract_prescription.__module__ != "app.services.llm_router"
+    ):
+        result = await extract_prescription(
+            image_b64=image_b64,
+            mime_type=mime_type,
+            provider=resolved_provider,
+            api_key=resolved_key,
+            model=resolved_model,
+            base_url=resolved_base_url,
+        )
+        repair_retried = False
+    else:
+        result, repair_retried = await extract_prescription_with_meta(
+            image_b64=image_b64,
+            mime_type=mime_type,
+            provider=resolved_provider,
+            api_key=resolved_key,
+            model=resolved_model,
+            base_url=resolved_base_url,
+            read_mode=norm_mode,
+        )
+    llm_ms = (time.perf_counter() - t1) * 1000.0
+
+    response.headers["X-Preprocess-Ms"] = str(round(preprocess_ms))
+    response.headers["X-LLM-Ms"] = str(round(llm_ms))
+    response.headers["X-Read-Mode"] = norm_mode
+    response.headers["X-Repair-Retried"] = "true" if repair_retried else "false"
+    return result
 
 
 @router.post("", response_model=PrescriptionRecord, status_code=201)

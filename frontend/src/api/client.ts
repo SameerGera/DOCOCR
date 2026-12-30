@@ -1,9 +1,13 @@
 import type {
   DeletePrescriptionResponse,
+  ExtractMeta,
   ExtractOptions,
+  ExtractResult,
   ListModelsRequest,
   ListModelsResponse,
   MaskedProviderSetting,
+  PatientHistoryGroup,
+  PatientVisitsResponse,
   PrescriptionExtractionResponse,
   PrescriptionRecord,
   PrescriptionSummary,
@@ -119,12 +123,14 @@ export function updateSavedModel(payload: UpdateModelRequest): Promise<MaskedPro
   });
 }
 
-export function extractPrescription(
+export async function extractPrescription(
   file: File,
   options?: ExtractOptions
-): Promise<PrescriptionExtractionResponse> {
+): Promise<ExtractResult> {
+  const mode = options?.read_mode === 'deep' ? 'deep' : 'fast';
   const formData = new FormData();
   formData.append('file', file);
+  formData.append('read_mode', mode);
   if (options?.provider) {
     formData.append('provider', options.provider);
   }
@@ -135,10 +141,78 @@ export function extractPrescription(
     formData.append('base_url', options.base_url);
   }
 
-  return requestJson<PrescriptionExtractionResponse>('/api/v1/prescriptions/extract', {
-    method: 'POST',
-    body: formData,
-  });
+  const timeoutMs = mode === 'deep' ? 100_000 : 60_000;
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetch('/api/v1/prescriptions/extract', {
+      method: 'POST',
+      body: formData,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError(
+        504,
+        'Scan timed out waiting for the LLM provider. Try Fast mode or switch to a faster Flash model.'
+      );
+    }
+    throw new ApiError(0, 'Network error: unable to reach backend server.');
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+
+  const contentType = response.headers.get('content-type') ?? '';
+  let parsedBody: unknown = null;
+  if (contentType.includes('application/json')) {
+    try {
+      parsedBody = await response.json();
+    } catch {
+      parsedBody = null;
+    }
+  } else {
+    try {
+      const text = await response.text();
+      if (text.trim().length > 0) {
+        parsedBody = { detail: text.trim() };
+      }
+    } catch {
+      parsedBody = null;
+    }
+  }
+
+  if (!response.ok) {
+    let fallback = `Request failed with status ${response.status}`;
+    if (response.status === 503) {
+      fallback = 'The selected model is temporarily overloaded (503). Retry shortly or switch model.';
+    } else if (response.status === 504) {
+      fallback = 'LLM provider timed out (504). Try Fast mode or a faster Flash model.';
+    }
+    throw new ApiError(response.status, extractDetailMessage(parsedBody, fallback));
+  }
+
+  const parseOptionalInt = (headerValue: string | null): number | undefined => {
+    if (!headerValue) {
+      return undefined;
+    }
+    const parsed = Number.parseInt(headerValue, 10);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  };
+
+  const rawReadMode = response.headers.get('X-Read-Mode');
+  const meta: ExtractMeta = {
+    preprocessMs: parseOptionalInt(response.headers.get('X-Preprocess-Ms')),
+    llmMs: parseOptionalInt(response.headers.get('X-LLM-Ms')),
+    readMode: rawReadMode === 'deep' ? 'deep' : rawReadMode === 'fast' ? 'fast' : mode,
+    repairRetried: response.headers.get('X-Repair-Retried') === 'true',
+  };
+
+  return {
+    data: parsedBody as PrescriptionExtractionResponse,
+    meta,
+  };
 }
 
 export function listPrescriptions(): Promise<PrescriptionSummary[]> {
@@ -174,4 +248,18 @@ export function deletePrescription(id: number): Promise<DeletePrescriptionRespon
   return requestJson<DeletePrescriptionResponse>(`/api/v1/prescriptions/${id}`, {
     method: 'DELETE',
   });
+}
+
+export function listPatients(q?: string): Promise<PatientHistoryGroup[]> {
+  const trimmed = (q ?? '').trim();
+  if (trimmed.length > 0) {
+    const params = new URLSearchParams({ q: trimmed });
+    return requestJson<PatientHistoryGroup[]>(`/api/v1/patients?${params.toString()}`);
+  }
+  return requestJson<PatientHistoryGroup[]>('/api/v1/patients');
+}
+
+export function getPatientVisits(patientKey: string): Promise<PatientVisitsResponse> {
+  const params = new URLSearchParams({ patient_key: patientKey });
+  return requestJson<PatientVisitsResponse>(`/api/v1/patients/visits?${params.toString()}`);
 }

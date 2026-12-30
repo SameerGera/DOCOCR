@@ -123,6 +123,25 @@ export interface UpdateModelRequest {
   set_active?: boolean;
 }
 
+export interface PatientHistoryGroup {
+  patient_key: string;
+  patient_name: string;
+  age_sex: string | null;
+  visit_count: number;
+  last_visit_date: string | null;
+  latest_diagnosis: string;
+  latest_updated_at: string;
+  medications_preview: string[];
+}
+
+export interface PatientVisitsResponse {
+  patient_key: string;
+  patient_name: string;
+  age_sex: string | null;
+  visit_count: number;
+  visits: PrescriptionRecord[];
+}
+
 export interface DeletePrescriptionResponse {
   deleted: boolean;
   id: number;
@@ -132,6 +151,19 @@ export interface ExtractOptions {
   provider?: ProviderType;
   model_name?: string;
   base_url?: string;
+  read_mode?: 'fast' | 'deep';
+}
+
+export interface ExtractMeta {
+  preprocessMs?: number;
+  llmMs?: number;
+  readMode?: 'fast' | 'deep';
+  repairRetried?: boolean;
+}
+
+export interface ExtractResult {
+  data: PrescriptionExtractionResponse;
+  meta: ExtractMeta;
 }
 
 export function createEmptyPrescription(): PrescriptionExtractionResponse {
