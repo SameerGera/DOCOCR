@@ -1,0 +1,236 @@
+import { useState } from 'react';
+import { AlertTriangle, Check, Plus, X } from 'lucide-react';
+import { createEmptyMedication, type MedicationItem } from '../types/prescription';
+
+const FORM_OPTIONS = ['', 'Tab', 'Cap', 'Syp', 'Inj', 'Oint', 'Drops', 'Inhaler', 'Other'];
+
+interface MedicationListProps {
+  medications: MedicationItem[];
+  onChange: (medications: MedicationItem[]) => void;
+}
+
+export default function MedicationList({ medications, onChange }: MedicationListProps) {
+  const [expandedRows, setExpandedRows] = useState<Record<number, boolean>>({});
+
+  const updateMedication = (index: number, patch: Partial<MedicationItem>) => {
+    const next = medications.map((item, idx) => (idx === index ? { ...item, ...patch } : item));
+    onChange(next);
+  };
+
+  const removeMedication = (index: number) => {
+    onChange(medications.filter((_, idx) => idx !== index));
+    setExpandedRows((prev) => {
+      const next: Record<number, boolean> = {};
+      Object.entries(prev).forEach(([key, val]) => {
+        const numericKey = Number(key);
+        if (numericKey < index) {
+          next[numericKey] = val;
+        } else if (numericKey > index) {
+          next[numericKey - 1] = val;
+        }
+      });
+      return next;
+    });
+  };
+
+  const addMedication = () => {
+    onChange([...medications, createEmptyMedication()]);
+  };
+
+  const markVerified = (index: number) => {
+    updateMedication(index, {
+      needs_review: false,
+      confidence: 'high',
+    });
+  };
+
+  const toggleNotes = (index: number) => {
+    setExpandedRows((prev) => ({ ...prev, [index]: !prev[index] }));
+  };
+
+  return (
+    <section className="space-y-3">
+      <h2 className="border-b border-slate-200 pb-2 text-sm font-bold text-slate-900">
+        Rx — Medications (Editable)
+      </h2>
+
+      {medications.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-4 text-center text-xs text-slate-500">
+          No medications listed yet. Scan a prescription or click &ldquo;+ Add Medicine&rdquo;.
+        </p>
+      ) : (
+        <div className="space-y-2.5">
+          {medications.map((med, index) => {
+            const flagged = med.confidence === 'low' || med.needs_review;
+            const hasExtraText = Boolean(
+              (med.generic_composition && med.generic_composition.trim()) ||
+                (med.instructions && med.instructions.trim())
+            );
+            const showExtra = hasExtraText || Boolean(expandedRows[index]);
+
+            return (
+              <div
+                key={index}
+                className={`rounded-xl border p-3 transition ${
+                  flagged
+                    ? 'border-amber-200 border-l-4 border-l-amber-500 bg-amber-50/50'
+                    : 'border-slate-200 bg-slate-50/40'
+                }`}
+              >
+                {/* Row A: Form + Medicine Name + Strength + Delete */}
+                <div className="grid grid-cols-12 gap-2">
+                  <select
+                    aria-label={`Medication ${index + 1} form`}
+                    value={med.form ?? ''}
+                    onChange={(e) => updateMedication(index, { form: e.target.value || null })}
+                    className="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:col-span-2"
+                  >
+                    {FORM_OPTIONS.map((opt) => (
+                      <option key={opt || 'blank'} value={opt}>
+                        {opt || 'Form'}
+                      </option>
+                    ))}
+                  </select>
+
+                  <input
+                    type="text"
+                    aria-label={`Medication ${index + 1} name`}
+                    value={med.name}
+                    onChange={(e) => updateMedication(index, { name: e.target.value })}
+                    placeholder="Medicine Name"
+                    className="col-span-7 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:col-span-6"
+                  />
+
+                  <input
+                    type="text"
+                    aria-label={`Medication ${index + 1} strength`}
+                    value={med.strength ?? ''}
+                    onChange={(e) => updateMedication(index, { strength: e.target.value || null })}
+                    placeholder="500mg"
+                    className="col-span-10 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:col-span-3"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => removeMedication(index)}
+                    aria-label={`Remove medication ${index + 1}`}
+                    title="Remove medication"
+                    className="col-span-2 inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-500 hover:border-red-300 hover:bg-red-50 hover:text-red-600 sm:col-span-1"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {/* Row B: Dosage Pattern + Frequency + Timing + Duration */}
+                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <input
+                    type="text"
+                    aria-label={`Medication ${index + 1} dosage pattern`}
+                    value={med.dosage_pattern ?? ''}
+                    onChange={(e) =>
+                      updateMedication(index, { dosage_pattern: e.target.value || null })
+                    }
+                    placeholder="1-0-1"
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <input
+                    type="text"
+                    aria-label={`Medication ${index + 1} frequency`}
+                    value={med.frequency ?? ''}
+                    onChange={(e) => updateMedication(index, { frequency: e.target.value || null })}
+                    placeholder="Twice daily (BD)"
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <input
+                    type="text"
+                    aria-label={`Medication ${index + 1} timing`}
+                    value={med.timing ?? ''}
+                    onChange={(e) => updateMedication(index, { timing: e.target.value || null })}
+                    placeholder="After food"
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <input
+                    type="text"
+                    aria-label={`Medication ${index + 1} duration`}
+                    value={med.duration ?? ''}
+                    onChange={(e) => updateMedication(index, { duration: e.target.value || null })}
+                    placeholder="5 days"
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+
+                {/* Optional Generic & Instructions */}
+                {showExtra ? (
+                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      type="text"
+                      aria-label={`Medication ${index + 1} generic composition`}
+                      value={med.generic_composition ?? ''}
+                      onChange={(e) =>
+                        updateMedication(index, {
+                          generic_composition: e.target.value || null,
+                        })
+                      }
+                      placeholder="Generic composition (optional)"
+                      className="rounded-lg border border-slate-200 bg-white/80 px-2.5 py-1 text-xs text-slate-600 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <input
+                      type="text"
+                      aria-label={`Medication ${index + 1} instructions`}
+                      value={med.instructions ?? ''}
+                      onChange={(e) =>
+                        updateMedication(index, {
+                          instructions: e.target.value || null,
+                        })
+                      }
+                      placeholder="Special instructions / notes (optional)"
+                      className="rounded-lg border border-slate-200 bg-white/80 px-2.5 py-1 text-xs text-slate-600 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => toggleNotes(index)}
+                    className="mt-2 text-[11px] font-medium text-slate-500 hover:text-slate-800"
+                  >
+                    + Generic / Notes
+                  </button>
+                )}
+
+                {/* Clinical Review Warning & Mark Verified */}
+                {flagged && (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-100/70 px-2.5 py-1.5">
+                    <div className="flex min-w-0 items-start gap-1.5 text-xs text-amber-900">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                      <span className="break-words">
+                        {med.uncertainty_note || 'Low confidence — please verify against original scan.'}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => markVerified(index)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      Mark Verified
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={addMedication}
+        className="inline-flex items-center gap-1.5 rounded-lg bg-slate-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-700"
+      >
+        <Plus className="h-4 w-4" />
+        Add Medicine
+      </button>
+    </section>
+  );
+}
