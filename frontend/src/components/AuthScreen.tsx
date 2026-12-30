@@ -17,6 +17,7 @@ import type { UserPublic } from '../types/prescription';
 
 interface AuthScreenProps {
   registrationCodeRequired: boolean;
+  persistenceIssues?: string[];
   themePref: ThemePreference;
   onCycleTheme: () => void;
   onAuthenticated: (user: UserPublic) => void;
@@ -26,6 +27,7 @@ type AuthMode = 'login' | 'register';
 
 export default function AuthScreen({
   registrationCodeRequired,
+  persistenceIssues = [],
   themePref,
   onCycleTheme,
   onAuthenticated,
@@ -119,6 +121,23 @@ export default function AuthScreen({
       </div>
 
       <div className="mx-auto w-full max-w-sm space-y-5">
+        {persistenceIssues.length > 0 && (
+          <div
+            role="alert"
+            className="space-y-1.5 rounded-xl border border-red-300 bg-red-50 p-3 text-left text-xs text-red-900 shadow-xs dark:border-red-800 dark:bg-red-950/70 dark:text-red-200"
+          >
+            <div className="flex items-center gap-1.5 font-bold">
+              <AlertCircle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+              <span>Ephemeral Server Storage Warning</span>
+            </div>
+            <ul className="list-disc space-y-1 pl-5 text-[11px] leading-snug">
+              {persistenceIssues.map((issue, idx) => (
+                <li key={idx}>{issue}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         <div className="flex flex-col items-center gap-2 text-center">
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#1e823b] text-white shadow-sm">
             <ScanLine className="h-6 w-6" />

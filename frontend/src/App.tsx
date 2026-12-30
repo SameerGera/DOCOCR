@@ -194,7 +194,9 @@ export default function App() {
   // Authenticated account session state
   const [currentUser, setCurrentUser] = useState<UserPublic | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
+  const [bootError, setBootError] = useState<string | null>(null);
   const [registrationCodeRequired, setRegistrationCodeRequired] = useState(false);
+  const [persistenceIssues, setPersistenceIssues] = useState<string[]>([]);
 
   // Change-password modal state
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
@@ -590,46 +592,40 @@ export default function App() {
     showToast('info', 'Letterhead guide removed.');
   };
 
-  // Check health metadata + existing session cookie on mount
-  useEffect(() => {
-    let active = true;
-    const boot = async () => {
+  const runBootCheck = useCallback(async () => {
+    setAuthChecking(true);
+    setBootError(null);
+    try {
       try {
         const health = await getHealthStatus();
-        if (!active) {
-          return;
-        }
         setRegistrationCodeRequired(Boolean(health.registration_code_required));
+        if (health.ephemeral_storage_warning && Array.isArray(health.persistence_issues)) {
+          setPersistenceIssues(health.persistence_issues);
+        } else {
+          setPersistenceIssues([]);
+        }
       } catch {
         // Proceed to check session so offline errors surface clearly.
       }
-      try {
-        const user = await getCurrentUser();
-        if (!active) {
-          return;
-        }
-        if (user) {
-          setCurrentUser(user);
-          await loadInitialSettings();
-        } else {
-          setSettingsLoaded(true);
-        }
-      } catch (err) {
-        if (active) {
-          setSettingsLoaded(true);
-          showToast('error', formatApiErrorMessage(err));
-        }
-      } finally {
-        if (active) {
-          setAuthChecking(false);
-        }
+      const user = await getCurrentUser();
+      if (user) {
+        setCurrentUser(user);
+        await loadInitialSettings();
+      } else {
+        setSettingsLoaded(true);
       }
-    };
-    void boot();
-    return () => {
-      active = false;
-    };
-  }, [loadInitialSettings, showToast]);
+    } catch (err) {
+      setSettingsLoaded(true);
+      setBootError(formatApiErrorMessage(err));
+    } finally {
+      setAuthChecking(false);
+    }
+  }, [loadInitialSettings]);
+
+  // Check health metadata + existing session cookie on mount
+  useEffect(() => {
+    void runBootCheck();
+  }, [runBootCheck]);
 
   const handleAuthenticated = useCallback(
     (user: UserPublic) => {
@@ -1563,10 +1559,32 @@ export default function App() {
     );
   }
 
+  if (bootError && !currentUser) {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-slate-100 px-4 text-center text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+        <div className="w-full max-w-sm space-y-3 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <AlertCircle className="mx-auto h-8 w-8 text-amber-500" />
+          <h1 className="text-base font-bold">Connection issue</h1>
+          <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+            {bootError}
+          </p>
+          <button
+            type="button"
+            onClick={() => void runBootCheck()}
+            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#0d6efd] px-4 text-sm font-bold text-white hover:bg-[#0b5ed7]"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!currentUser) {
     return (
       <AuthScreen
         registrationCodeRequired={registrationCodeRequired}
+        persistenceIssues={persistenceIssues}
         themePref={themePref}
         onCycleTheme={cycleTheme}
         onAuthenticated={handleAuthenticated}
@@ -1579,6 +1597,23 @@ export default function App() {
   return (
     <>
       <div className="min-h-dvh bg-slate-100 px-3 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-3 text-slate-900 min-[680px]:pb-6 min-[680px]:pt-4 dark:bg-slate-950 dark:text-slate-100 print:hidden">
+        {persistenceIssues.length > 0 && (
+          <div
+            role="alert"
+            className="mx-auto mb-3 max-w-6xl space-y-1 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 shadow-xs dark:border-red-800 dark:bg-red-950/70 dark:text-red-200"
+          >
+            <div className="flex items-center gap-1.5 font-bold">
+              <AlertCircle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+              <span>Ephemeral Server Storage Warning</span>
+            </div>
+            <ul className="list-disc space-y-0.5 pl-5 text-[11px] leading-snug">
+              {persistenceIssues.map((issue, idx) => (
+                <li key={idx}>{issue}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {/* Compact Mobile Top Bar (< 680px: phones & Z Fold cover screen) */}
         <header className="mx-auto mb-3 flex max-w-xl items-center justify-between gap-2 min-[680px]:hidden">
           <div className="flex min-w-0 items-center gap-2">

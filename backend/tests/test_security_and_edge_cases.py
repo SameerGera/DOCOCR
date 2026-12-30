@@ -157,6 +157,8 @@ def test_registration_code_enforces_invite_only_signup(
             "status": "ok",
             "auth_mode": "accounts",
             "registration_code_required": True,
+            "ephemeral_storage_warning": False,
+            "persistence_issues": [],
         }
 
         missing = client.post(

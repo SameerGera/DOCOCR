@@ -160,10 +160,12 @@ def _utc_now() -> str:
 
 def _normalize_turso_pipeline_url(raw_url: str) -> str:
     cleaned = raw_url.strip()
-    if cleaned.startswith("libsql://"):
-        cleaned = "https://" + cleaned[len("libsql://") :]
-    elif cleaned.startswith("turso://"):
-        cleaned = "https://" + cleaned[len("turso://") :]
+    while len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
+        cleaned = cleaned[1:-1].strip()
+    for scheme in ("libsql://", "turso://", "wss://", "ws://"):
+        if cleaned.lower().startswith(scheme):
+            cleaned = "https://" + cleaned[len(scheme) :]
+            break
     return cleaned.rstrip("/") + "/v2/pipeline"
 
 
@@ -394,15 +396,27 @@ async def create_user(
     params = [username, cleaned_display, password_hash, now, now]
 
     if is_turso_enabled():
+        select_user_sql = """
+            SELECT id, username, display_name, password_hash, session_version, created_at, updated_at
+            FROM users
+            WHERE username = ?
+        """
         try:
-            results = await _turso_pipeline([(insert_sql, params)])
+            results = await _turso_pipeline(
+                [
+                    (insert_sql, params),
+                    (select_user_sql, [username]),
+                ]
+            )
         except RuntimeError as exc:
             if "unique constraint" in str(exc).lower():
                 raise UsernameTakenError(f"Username '{username}' is already taken") from exc
             raise
-        last_id = results[0]["last_insert_rowid"]
+        if len(results) >= 2 and results[-1]["rows"]:
+            return _row_to_user_dict(results[-1]["rows"][0])
+        last_id = results[0]["last_insert_rowid"] if results else None
         if last_id is None:
-            raise RuntimeError("Turso did not return last_insert_rowid for user insert")
+            raise RuntimeError("Turso did not return the created user row or last_insert_rowid")
         return {
             "id": int(last_id),
             "username": username,

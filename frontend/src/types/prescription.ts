@@ -122,6 +122,8 @@ export interface HealthResponse {
   status: string;
   auth_mode?: string;
   registration_code_required?: boolean;
+  ephemeral_storage_warning?: boolean;
+  persistence_issues?: string[];
 }
 
 export interface UserPublic {

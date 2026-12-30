@@ -17,7 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.config import get_allowed_origins, get_registration_code
+from app.config import get_allowed_origins, get_registration_code, get_storage_status
 from app.database import init_db
 from app.deps import AuthRequiredError
 from app.routers import auth, corrections, patients, prescriptions, settings
@@ -167,10 +167,13 @@ async def llm_provider_exception_handler(
 
 @app.get("/api/v1/health")
 async def health_check() -> dict[str, object]:
+    storage = get_storage_status()
     return {
         "status": "ok",
         "auth_mode": "accounts",
         "registration_code_required": bool(get_registration_code()),
+        "ephemeral_storage_warning": storage["ephemeral_storage_warning"],
+        "persistence_issues": storage["persistence_issues"],
     }
 
 

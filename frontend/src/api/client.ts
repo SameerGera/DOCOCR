@@ -128,7 +128,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export function getHealthStatus(): Promise<HealthResponse> {
-  return requestJson<HealthResponse>('/api/v1/health');
+  return requestJson<HealthResponse>('/api/v1/health', { cache: 'no-store' });
 }
 
 export async function getCurrentUser(): Promise<UserPublic | null> {
@@ -136,6 +136,7 @@ export async function getCurrentUser(): Promise<UserPublic | null> {
   try {
     response = await fetch('/api/v1/auth/me', {
       credentials: 'include',
+      cache: 'no-store',
     });
   } catch {
     throw new ApiError(0, 'Network error: unable to reach backend server.');
