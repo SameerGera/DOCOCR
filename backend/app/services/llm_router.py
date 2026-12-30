@@ -10,7 +10,7 @@ import httpx
 from pydantic import ValidationError
 
 from app.schemas import PrescriptionExtractionResponse
-from app.security import redact_secret
+from app.security import redact_secret, validate_base_url
 from app.services.prompts import (
     REPAIR_PROMPT,
     SYSTEM_PROMPT_DEEP,
@@ -161,9 +161,21 @@ def _raise_for_status(
             secret=api_key,
         )
     if code == 429:
+        lower_msg = (raw_msg or "").lower()
+        if (
+            "limit: 0" in lower_msg
+            or "free_tier" in lower_msg
+            or "billing" in lower_msg
+            or "credit balance" in lower_msg
+        ):
+            raise LLMProviderError(
+                429,
+                f"{model_label} is not available on this key's free tier (quota limit: 0). Pick a Flash model or enable API billing.",
+                secret=api_key,
+            )
         raise LLMProviderError(
             429,
-            f"Rate limit or free-tier quota exceeded for {model_label}. Wait a moment or switch model.",
+            f"Rate limit reached on {model_label}. Wait a few seconds and retry.",
             secret=api_key,
         )
     if code == 503:
@@ -380,9 +392,14 @@ async def _invoke_provider(
                 )
 
             if normalized in ("openai", "openrouter"):
-                resolved_base = (
-                    (base_url or "").strip().rstrip("/")
-                    or (OPENROUTER_DEFAULT_BASE_URL if normalized == "openrouter" else OPENAI_DEFAULT_BASE_URL)
+                validated_base = None
+                if base_url:
+                    try:
+                        validated_base = validate_base_url(base_url)
+                    except ValueError as exc:
+                        raise LLMProviderError(400, str(exc), secret=api_key) from exc
+                resolved_base = validated_base or (
+                    OPENROUTER_DEFAULT_BASE_URL if normalized == "openrouter" else OPENAI_DEFAULT_BASE_URL
                 )
                 url = f"{resolved_base}/chat/completions"
                 headers = {
@@ -702,7 +719,13 @@ async def list_provider_models(
                 )
 
             if normalized == "openrouter":
-                resolved_base = (base_url or "").strip().rstrip("/") or OPENROUTER_DEFAULT_BASE_URL
+                validated_base = None
+                if base_url:
+                    try:
+                        validated_base = validate_base_url(base_url)
+                    except ValueError as exc:
+                        raise LLMProviderError(400, str(exc), secret=cleaned_key) from exc
+                resolved_base = validated_base or OPENROUTER_DEFAULT_BASE_URL
                 url = f"{resolved_base}/models"
                 headers = {"Authorization": f"Bearer {cleaned_key}"} if cleaned_key else {}
                 response = await client.get(url, headers=headers)

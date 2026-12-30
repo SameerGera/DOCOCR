@@ -20,7 +20,7 @@ from app.schemas import (
     PrescriptionRecord,
     PrescriptionSummary,
 )
-from app.security import decrypt_key
+from app.security import decrypt_key, validate_base_url
 from app.services.llm_router import extract_prescription, extract_prescription_with_meta
 from app.services.preprocessor import MAX_FILE_BYTES, preprocess_image
 
@@ -43,7 +43,11 @@ async def extract_prescription_endpoint(
     """Preprocess an uploaded prescription image and extract structured JSON via Vision LLM."""
     req_provider = (x_llm_provider or "").strip() or (provider or "").strip() or None
     req_model = (x_llm_model or "").strip() or (model_name or "").strip() or None
-    req_base_url = (x_llm_base_url or "").strip() or (base_url or "").strip() or None
+    raw_base_url = (x_llm_base_url or "").strip() or (base_url or "").strip() or None
+    try:
+        req_base_url = validate_base_url(raw_base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     norm_mode = "deep" if (read_mode or "").strip().lower() == "deep" else "fast"
     max_dim = 1600 if norm_mode == "deep" else 1280
 

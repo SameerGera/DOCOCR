@@ -5,6 +5,8 @@ import {
   useState,
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
+  type FormEvent,
+  type TouchEvent as ReactTouchEvent,
 } from 'react';
 import {
   AlertCircle,
@@ -16,20 +18,31 @@ import {
   FileText,
   History,
   Info,
+  Lock,
+  Monitor,
+  Moon,
+  Phone,
   Printer,
   RotateCcw,
   Save,
   ScanLine,
+  Sun,
   Users,
   X,
 } from 'lucide-react';
 import {
   ApiError,
+  clearStoredAppPin,
   extractPrescription,
   getApiKeySettings,
+  getHealth,
+  getStoredAppPin,
   listPatients,
+  lookupPatientByPhone,
   saveApiKey,
   savePrescription,
+  setOnPinRequired,
+  setStoredAppPin,
   testApiKey,
   updatePrescription,
 } from './api/client';
@@ -38,13 +51,16 @@ import MedicationList from './components/MedicationList';
 import PastRecordsView from './components/PastRecordsView';
 import PrintView from './components/PrintView';
 import ScanViewer from './components/ScanViewer';
+import { useTheme } from './hooks/useTheme';
 import { compressPrescriptionImage } from './utils/imageCompress';
 import {
   createEmptyPrescription,
   type MaskedProviderSetting,
+  type PatientVisitsResponse,
   type PrescriptionExtractionResponse,
   type PrescriptionRecord,
   type ProviderType,
+  type SaveApiKeyResponse,
 } from './types/prescription';
 
 type ToastKind = 'success' | 'error' | 'info';
@@ -54,6 +70,14 @@ interface ToastState {
   id: number;
   kind: ToastKind;
   message: string;
+}
+
+function vibrateLight(): void {
+  try {
+    navigator.vibrate?.(10);
+  } catch {
+    // Ignore unsupported vibration API.
+  }
 }
 
 function getLocalTodayIso(): string {
@@ -80,9 +104,15 @@ function formatApiErrorMessage(err: unknown): string {
       case 429:
         return err.message || 'Provider rate limit or quota exceeded. Please try again later.';
       case 503:
-        return err.message || 'Model is temporarily overloaded (503). Retry in a few seconds or switch model.';
+        return (
+          err.message ||
+          'Model is temporarily overloaded (503). Retry in a few seconds or switch model.'
+        );
       case 504:
-        return err.message || 'LLM provider timed out (504). Switch to Fast mode or try a faster Flash model.';
+        return (
+          err.message ||
+          'LLM provider timed out (504). Switch to Fast mode or try a faster Flash model.'
+        );
       default:
         return err.message;
     }
@@ -94,10 +124,21 @@ function formatApiErrorMessage(err: unknown): string {
 }
 
 export default function App() {
+  const { preference: themePref, cycleTheme } = useTheme();
+
+  // Optional clinic passcode lock state
+  const [authRequired, setAuthRequired] = useState(false);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [isUnlocking, setIsUnlocking] = useState(false);
+
   // Top-level navigation tab
   const [activeTab, setActiveTab] = useState<AppTab>('editor');
   const [patientCount, setPatientCount] = useState<number>(0);
   const [recordsRefreshKey, setRecordsRefreshKey] = useState<number>(0);
+  const [recordsInitialKey, setRecordsInitialKey] = useState<string | null>(null);
+  const [phoneMatch, setPhoneMatch] = useState<PatientVisitsResponse | null>(null);
 
   // Provider & encrypted key vault metadata (keys are never stored in browser storage)
   const [provider, setProvider] = useState<ProviderType>('gemini');
@@ -136,18 +177,22 @@ export default function App() {
   // Raw OCR collapsible
   const [showRawOcr, setShowRawOcr] = useState(false);
 
-  // Toast notifications
+  // Toast notifications + swipe-to-dismiss
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [toastDragX, setToastDragX] = useState(0);
+  const toastTouchStartRef = useRef<number | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const adviceTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const dragDepthRef = useRef(0);
+  const isScanningRef = useRef(false);
 
   const showToast = useCallback((kind: ToastKind, message: string) => {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
+    setToastDragX(0);
     setToast({ id: Date.now(), kind, message });
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
@@ -160,16 +205,25 @@ export default function App() {
       window.clearTimeout(toastTimerRef.current);
       toastTimerRef.current = null;
     }
+    setToastDragX(0);
     setToast(null);
   }, []);
 
-  // Cleanup toast timer on unmount
   useEffect(() => {
     return () => {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
     };
+  }, []);
+
+  // Register global PIN_REQUIRED callback
+  useEffect(() => {
+    setOnPinRequired(() => {
+      setAuthRequired(true);
+      setPinModalOpen(true);
+    });
+    return () => setOnPinRequired(null);
   }, []);
 
   const refreshPatientCount = useCallback(async () => {
@@ -181,45 +235,111 @@ export default function App() {
     }
   }, []);
 
-  // Load saved masked API key metadata + patient count on mount
+  const loadInitialSettings = useCallback(async () => {
+    try {
+      const data = await getApiKeySettings();
+      setSavedProviders(data.providers);
+      const chosenProvider = data.active_provider;
+      if (chosenProvider) {
+        setProvider(chosenProvider);
+        const match = data.providers.find((entry) => entry.provider === chosenProvider);
+        if (match) {
+          setModelName(match.model_name);
+          if (chosenProvider === 'openrouter') {
+            setBaseUrl(match.base_url || OPENROUTER_DEFAULT_BASE_URL);
+          }
+        } else {
+          setModelName('');
+        }
+      }
+      setPinModalOpen(false);
+      setPinError(null);
+      void refreshPatientCount();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401 && err.code === 'PIN_REQUIRED') {
+        setAuthRequired(true);
+        setPinModalOpen(true);
+        return;
+      }
+      showToast('error', formatApiErrorMessage(err));
+    } finally {
+      setSettingsLoaded(true);
+    }
+  }, [showToast, refreshPatientCount]);
+
+  // Check health (for optional APP_ACCESS_PIN lock) then load settings
   useEffect(() => {
     let active = true;
-    const loadSettings = async () => {
+    const boot = async () => {
       try {
-        const data = await getApiKeySettings();
+        const health = await getHealth();
         if (!active) {
           return;
         }
-        setSavedProviders(data.providers);
-        const chosenProvider = data.active_provider;
-        if (chosenProvider) {
-          setProvider(chosenProvider);
-          const match = data.providers.find((entry) => entry.provider === chosenProvider);
-          if (match) {
-            setModelName(match.model_name);
-            if (chosenProvider === 'openrouter') {
-              setBaseUrl(match.base_url || OPENROUTER_DEFAULT_BASE_URL);
-            }
-          } else {
-            setModelName('');
-          }
-        }
-      } catch (err) {
-        if (active) {
-          showToast('error', formatApiErrorMessage(err));
-        }
-      } finally {
-        if (active) {
+        const needsPin = Boolean(health.auth_required);
+        setAuthRequired(needsPin);
+        if (needsPin && !getStoredAppPin()) {
+          setPinModalOpen(true);
           setSettingsLoaded(true);
+          return;
         }
+      } catch {
+        // Proceed to load settings so offline errors surface clearly.
+      }
+      if (active) {
+        await loadInitialSettings();
       }
     };
-    void loadSettings();
-    void refreshPatientCount();
+    void boot();
     return () => {
       active = false;
     };
-  }, [showToast, refreshPatientCount]);
+  }, [loadInitialSettings]);
+
+  const handleUnlockSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const cleaned = pinInput.trim();
+    if (!cleaned) {
+      return;
+    }
+    setIsUnlocking(true);
+    setPinError(null);
+    setStoredAppPin(cleaned);
+    try {
+      const data = await getApiKeySettings();
+      setSavedProviders(data.providers);
+      if (data.active_provider) {
+        setProvider(data.active_provider);
+        const match = data.providers.find((entry) => entry.provider === data.active_provider);
+        setModelName(match?.model_name || '');
+        if (data.active_provider === 'openrouter') {
+          setBaseUrl(match?.base_url || OPENROUTER_DEFAULT_BASE_URL);
+        }
+      }
+      setPinInput('');
+      setPinModalOpen(false);
+      setSettingsLoaded(true);
+      vibrateLight();
+      void refreshPatientCount();
+      showToast('success', 'Clinic access unlocked.');
+    } catch (err) {
+      clearStoredAppPin();
+      if (err instanceof ApiError && err.status === 401) {
+        setPinError('Incorrect PIN. Please try again.');
+      } else {
+        setPinError(formatApiErrorMessage(err));
+      }
+    } finally {
+      setIsUnlocking(false);
+    }
+  };
+
+  const handleLockClinic = () => {
+    clearStoredAppPin();
+    setPinModalOpen(true);
+    setPinError(null);
+    setPinInput('');
+  };
 
   // Thumbnail object URL lifecycle (for progress banner)
   useEffect(() => {
@@ -244,6 +364,38 @@ export default function App() {
     el.style.height = `${Math.max(el.scrollHeight, 84)}px`;
   }, [prescription.advice_and_followup, activeTab]);
 
+  // Debounced instant phone-number lookup while typing in Editor
+  useEffect(() => {
+    if (activeTab !== 'editor' || isScanning || pinModalOpen) {
+      return;
+    }
+    const rawPhone = prescription.patient.phone ?? '';
+    const digits = rawPhone.replace(/\D+/g, '');
+    if (digits.length < 10) {
+      setPhoneMatch(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const found = await lookupPatientByPhone(rawPhone);
+          if (!cancelled) {
+            setPhoneMatch(found);
+          }
+        } catch {
+          if (!cancelled) {
+            setPhoneMatch(null);
+          }
+        }
+      })();
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [prescription.patient.phone, activeTab, isScanning, pinModalOpen]);
+
   const savedSettingForProvider = savedProviders.find((entry) => entry.provider === provider);
 
   const handleProviderChange = (nextProvider: ProviderType) => {
@@ -265,7 +417,11 @@ export default function App() {
     });
   }, []);
 
-  const handleSaveKey = async (apiKey: string): Promise<MaskedProviderSetting | null> => {
+  const handleSavedSettingDelete = useCallback((deletedProvider: ProviderType) => {
+    setSavedProviders((prev) => prev.filter((item) => item.provider !== deletedProvider));
+  }, []);
+
+  const handleSaveKey = async (apiKey: string): Promise<SaveApiKeyResponse | null> => {
     setIsSavingKey(true);
     try {
       const saved = await saveApiKey({
@@ -275,12 +431,14 @@ export default function App() {
         base_url:
           provider === 'openrouter' ? baseUrl.trim() || OPENROUTER_DEFAULT_BASE_URL : undefined,
         set_active: true,
+        verify: true,
       });
       handleSavedSettingUpdate(saved);
       setModelName(saved.model_name);
       if (saved.provider === 'openrouter') {
         setBaseUrl(saved.base_url || OPENROUTER_DEFAULT_BASE_URL);
       }
+      vibrateLight();
       showToast(
         'success',
         `Saved API key for ${saved.provider} (${saved.masked_key}) using ${saved.model_name}.`
@@ -305,6 +463,7 @@ export default function App() {
           provider === 'openrouter' ? baseUrl.trim() || OPENROUTER_DEFAULT_BASE_URL : undefined,
       });
       if (result.ok) {
+        vibrateLight();
         showToast('success', `${result.message} (${result.model_name}).`);
       } else {
         showToast('error', result.message || 'API key verification failed.');
@@ -318,6 +477,9 @@ export default function App() {
 
   const runExtraction = useCallback(
     async (file: File) => {
+      if (isScanningRef.current) {
+        return;
+      }
       if (
         !file.type.startsWith('image/') &&
         !/\.(heic|heif|png|jpe?g|webp|bmp|tiff?)$/i.test(file.name)
@@ -326,6 +488,7 @@ export default function App() {
         return;
       }
 
+      isScanningRef.current = true;
       setActiveTab('editor');
       setScanFile(file);
       setIsScanning(true);
@@ -351,6 +514,7 @@ export default function App() {
           readMode: meta.readMode ?? readMode,
         });
         setPrescription(extracted);
+        vibrateLight();
         const flaggedCount = extracted.medications.filter(
           (med) => med.needs_review || med.confidence === 'low'
         ).length;
@@ -365,6 +529,7 @@ export default function App() {
       } catch (err) {
         showToast('error', formatApiErrorMessage(err));
       } finally {
+        isScanningRef.current = false;
         setIsScanning(false);
       }
     },
@@ -374,6 +539,9 @@ export default function App() {
   // Global Ctrl+V / Cmd+V clipboard image paste listener
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
+      if (pinModalOpen || isScanningRef.current) {
+        return;
+      }
       const items = event.clipboardData?.items;
       if (!items) {
         return;
@@ -395,7 +563,7 @@ export default function App() {
     return () => {
       window.removeEventListener('paste', onPaste);
     };
-  }, [runExtraction]);
+  }, [runExtraction, pinModalOpen]);
 
   const handleCardPaste = (event: ReactClipboardEvent<HTMLDivElement>) => {
     void event;
@@ -472,18 +640,30 @@ export default function App() {
 
   const handleSaveRecord = async () => {
     setIsSavingRecord(true);
+    const hasPhone = Boolean((prescription.patient.phone ?? '').replace(/\D+/g, '').length >= 7);
     try {
       if (activeRecordId !== null) {
         const updated = await updatePrescription(activeRecordId, prescription);
         setPrescription(updated);
-        showToast('success', `Updated prescription record #${updated.id}.`);
+        showToast(
+          hasPhone ? 'success' : 'info',
+          hasPhone
+            ? `Updated prescription record #${updated.id}.`
+            : `Updated #${updated.id} without phone number — add a phone number for easier lookup.`
+        );
       } else {
         const created = await savePrescription(prescription);
         setActiveRecordId(created.id);
         setPrescription(created);
         setCopiedFromBanner(null);
-        showToast('success', `Saved prescription record #${created.id}.`);
+        showToast(
+          hasPhone ? 'success' : 'info',
+          hasPhone
+            ? `Saved prescription record #${created.id}.`
+            : `Saved without phone number — add a phone number for easier lookup.`
+        );
       }
+      vibrateLight();
       bumpRecords();
     } catch (err) {
       showToast('error', formatApiErrorMessage(err));
@@ -502,7 +682,8 @@ export default function App() {
       }));
       const sourcePatient = visit.patient.name?.trim() || 'Unnamed Patient';
       const sourceDate =
-        visit.patient.date?.trim() || (visit.updated_at ? visit.updated_at.slice(0, 10) : 'past visit');
+        visit.patient.date?.trim() ||
+        (visit.updated_at ? visit.updated_at.slice(0, 10) : 'past visit');
 
       setPrescription({
         raw_transcription: '',
@@ -512,6 +693,7 @@ export default function App() {
             ? { ...visit.doctor_info }
             : { doctor_name: null, clinic_name: null, registration_no: null },
         patient: {
+          phone: visit.patient.phone ?? null,
           name: visit.patient.name,
           age_sex: visit.patient.age_sex,
           date: today,
@@ -530,11 +712,13 @@ export default function App() {
       setScanFile(null);
       setMobileViewerOpen(false);
       setShowRawOcr(false);
+      setLastScanTiming(null);
       setCopiedFromBanner(
         `Copied from ${sourcePatient}'s visit on ${sourceDate} — editing as a NEW prescription (won't overwrite original)`
       );
       setActiveTab('editor');
       window.scrollTo({ top: 0, behavior: 'smooth' });
+      vibrateLight();
       showToast(
         'success',
         mode === 'all'
@@ -561,6 +745,7 @@ export default function App() {
       setActiveRecordId(visit.id);
       setScanFile(null);
       setCopiedFromBanner(null);
+      setLastScanTiming(null);
       setMobileViewerOpen(false);
       setActiveTab('editor');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -570,9 +755,10 @@ export default function App() {
   );
 
   const handleNewBlankForPatient = useCallback(
-    (patientName: string, ageSex: string | null) => {
+    (phone: string | null, patientName: string, ageSex: string | null) => {
       const blank = createEmptyPrescription();
       blank.patient = {
+        phone: phone?.trim() || null,
         name: patientName.trim() || null,
         age_sex: ageSex,
         date: getLocalTodayIso(),
@@ -581,6 +767,7 @@ export default function App() {
       setActiveRecordId(null);
       setScanFile(null);
       setCopiedFromBanner(null);
+      setLastScanTiming(null);
       setInvestigationInput('');
       setShowRawOcr(false);
       setMobileViewerOpen(false);
@@ -597,11 +784,39 @@ export default function App() {
     setScanFile(null);
     setCopiedFromBanner(null);
     setLastScanTiming(null);
+    setPhoneMatch(null);
     setInvestigationInput('');
     setShowRawOcr(false);
     setMobileViewerOpen(false);
     showToast('info', 'Form cleared.');
   };
+
+  const handleToastTouchStart = (event: ReactTouchEvent<HTMLDivElement>) => {
+    toastTouchStartRef.current = event.touches[0]?.clientX ?? null;
+  };
+
+  const handleToastTouchMove = (event: ReactTouchEvent<HTMLDivElement>) => {
+    if (toastTouchStartRef.current === null) {
+      return;
+    }
+    const dx = (event.touches[0]?.clientX ?? 0) - toastTouchStartRef.current;
+    if (dx > 0) {
+      setToastDragX(dx);
+    }
+  };
+
+  const handleToastTouchEnd = () => {
+    toastTouchStartRef.current = null;
+    if (toastDragX > 65) {
+      dismissToast();
+    } else {
+      setToastDragX(0);
+    }
+  };
+
+  const ThemeIcon = themePref === 'dark' ? Moon : themePref === 'light' ? Sun : Monitor;
+  const themeLabel =
+    themePref === 'dark' ? 'Dark' : themePref === 'light' ? 'Light' : 'System';
 
   const flaggedMedCount = prescription.medications.filter(
     (med) => med.needs_review || med.confidence === 'low'
@@ -613,7 +828,42 @@ export default function App() {
 
   return (
     <>
-      <div className="min-h-screen bg-slate-100 px-3 pb-24 pt-4 text-slate-900 lg:pb-6 print:hidden">
+      <div className="min-h-dvh bg-slate-100 px-3 pb-24 pt-3 text-slate-900 lg:pb-6 lg:pt-4 dark:bg-slate-950 dark:text-slate-100 print:hidden">
+        {/* Compact Mobile Top Bar (Theme + Optional Lock) */}
+        <header className="mx-auto mb-3 flex max-w-xl items-center justify-between lg:hidden">
+          <div className="flex items-center gap-2">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#1e823b] text-white shadow-xs">
+              <ScanLine className="h-4 w-4" />
+            </div>
+            <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              Rx Scanner
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {authRequired && (
+              <button
+                type="button"
+                onClick={handleLockClinic}
+                aria-label="Lock clinic session"
+                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <Lock className="h-4 w-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={cycleTheme}
+              aria-label={`Theme: ${themeLabel}. Tap to switch.`}
+              title={`Theme: ${themeLabel}`}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+            >
+              <ThemeIcon className="h-4 w-4" />
+              <span>{themeLabel}</span>
+            </button>
+          </div>
+        </header>
+
         {/* Desktop Top App Bar & Segmented Switcher */}
         <header className="mx-auto mb-4 hidden max-w-6xl items-center justify-between lg:flex">
           <div className="flex items-center gap-2.5">
@@ -621,84 +871,118 @@ export default function App() {
               <ScanLine className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-sm font-bold leading-tight text-slate-900">
+              <h1 className="text-sm font-bold leading-tight text-slate-900 dark:text-slate-100">
                 Prescription Scanner &amp; Digitizer
               </h1>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 Handwritten Rx OCR • Patient History • Clean Print
               </p>
             </div>
           </div>
 
-          <div
-            role="tablist"
-            aria-label="Workspace View"
-            className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-xs"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'editor'}
-              onClick={() => setActiveTab('editor')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold transition ${
-                activeTab === 'editor'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-              }`}
+          <div className="flex items-center gap-2">
+            <div
+              role="tablist"
+              aria-label="Workspace View"
+              className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-xs dark:border-slate-800 dark:bg-slate-900"
             >
-              <ScanLine className="h-3.5 w-3.5" />
-              <span>New / Editor</span>
-            </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'editor'}
+                onClick={() => setActiveTab('editor')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold transition ${
+                  activeTab === 'editor'
+                    ? 'bg-slate-900 text-white shadow-xs dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
+                }`}
+              >
+                <ScanLine className="h-3.5 w-3.5" />
+                <span>New / Editor</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'records'}
+                onClick={() => {
+                  setActiveTab('records');
+                  bumpRecords();
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold transition ${
+                  activeTab === 'records'
+                    ? 'bg-slate-900 text-white shadow-xs dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                <span>Past Records</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                    activeTab === 'records'
+                      ? 'bg-white/20 text-white dark:bg-slate-900/20 dark:text-slate-900'
+                      : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  {patientCount}
+                </span>
+              </button>
+            </div>
 
             <button
               type="button"
-              role="tab"
-              aria-selected={activeTab === 'records'}
-              onClick={() => {
-                setActiveTab('records');
-                bumpRecords();
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold transition ${
-                activeTab === 'records'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-              }`}
+              onClick={cycleTheme}
+              aria-label={`Theme: ${themeLabel}. Click to switch.`}
+              title={`Theme: ${themeLabel}`}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
-              <Users className="h-3.5 w-3.5" />
-              <span>Past Records</span>
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
-                  activeTab === 'records'
-                    ? 'bg-white/20 text-white'
-                    : 'bg-slate-100 text-slate-700'
-                }`}
-              >
-                {patientCount}
-              </span>
+              <ThemeIcon className="h-3.5 w-3.5" />
+              <span>{themeLabel}</span>
             </button>
+
+            {authRequired && (
+              <button
+                type="button"
+                onClick={handleLockClinic}
+                aria-label="Lock clinic session"
+                title="Lock session"
+                className="inline-flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Lock className="h-3.5 w-3.5" />
+                <span>Lock</span>
+              </button>
+            )}
           </div>
         </header>
 
-        {/* Toast Notification (above mobile bottom tab bar) */}
+        {/* Swipe-to-dismiss Toast Notification (above mobile bottom tab bar) */}
         {toast && (
           <div className="fixed bottom-20 right-4 z-50 max-w-sm lg:bottom-4 lg:right-4">
             <div
               role="status"
               aria-live="polite"
-              className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg ${
+              onTouchStart={handleToastTouchStart}
+              onTouchMove={handleToastTouchMove}
+              onTouchEnd={handleToastTouchEnd}
+              onTouchCancel={handleToastTouchEnd}
+              style={{
+                transform: toastDragX > 0 ? `translateX(${toastDragX}px)` : undefined,
+                opacity: toastDragX > 0 ? Math.max(0.25, 1 - toastDragX / 150) : 1,
+              }}
+              className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg transition-opacity ${
                 toast.kind === 'success'
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/90 dark:text-emerald-200'
                   : toast.kind === 'error'
-                  ? 'border-red-200 bg-red-50 text-red-900'
-                  : 'border-amber-200 bg-amber-50 text-amber-900'
+                  ? 'border-red-200 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950/90 dark:text-red-200'
+                  : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/90 dark:text-amber-200'
               }`}
             >
               {toast.kind === 'success' ? (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
               ) : toast.kind === 'error' ? (
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
               ) : (
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
               )}
               <span className="min-w-0 flex-1 break-words text-xs font-medium leading-relaxed">
                 {toast.message}
@@ -707,7 +991,7 @@ export default function App() {
                 type="button"
                 onClick={dismissToast}
                 aria-label="Dismiss notification"
-                className="shrink-0 rounded p-0.5 opacity-60 hover:opacity-100"
+                className="inline-flex min-h-[28px] min-w-[28px] shrink-0 items-center justify-center rounded p-0.5 opacity-60 hover:opacity-100"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -738,27 +1022,27 @@ export default function App() {
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
-              className={`space-y-5 rounded-2xl border bg-white p-5 shadow-sm transition ${
+              className={`space-y-5 rounded-2xl border bg-white p-4 shadow-sm transition sm:p-5 dark:bg-slate-900 ${
                 isDragging
-                  ? 'border-dashed border-blue-500 ring-4 ring-blue-100'
-                  : 'border-slate-200'
+                  ? 'border-dashed border-blue-500 ring-4 ring-blue-100 dark:ring-blue-950'
+                  : 'border-slate-200 dark:border-slate-800'
               } ${scanFile ? 'lg:col-span-7' : ''}`}
             >
               {/* Copied-to-New-Rx Safety Banner */}
               {copiedFromBanner && (
                 <div
                   role="status"
-                  className="flex items-start justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900"
+                  className="flex items-start justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200"
                 >
                   <div className="flex items-start gap-2">
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                     <span>{copiedFromBanner}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setCopiedFromBanner(null)}
                     aria-label="Dismiss banner"
-                    className="shrink-0 rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
+                    className="inline-flex min-h-[28px] min-w-[28px] shrink-0 items-center justify-center rounded p-0.5 text-emerald-700 hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -780,7 +1064,9 @@ export default function App() {
                 onSaveKey={handleSaveKey}
                 onTestKey={handleTestKey}
                 onSavedSettingUpdate={handleSavedSettingUpdate}
+                onSavedSettingDelete={handleSavedSettingDelete}
                 onNotifyError={(msg) => showToast('error', msg)}
+                onNotifySuccess={(msg) => showToast('success', msg)}
               />
 
               {/* Section 2 — Primary Action Row */}
@@ -798,8 +1084,12 @@ export default function App() {
                   <button
                     type="button"
                     disabled={isScanning}
-                    onClick={() => fileInputRef.current?.click()}
-                    className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#1e823b] px-4 py-3 text-sm font-bold text-white transition hover:bg-[#17692f] disabled:cursor-not-allowed disabled:opacity-70"
+                    onClick={() => {
+                      if (!isScanningRef.current) {
+                        fileInputRef.current?.click();
+                      }
+                    }}
+                    className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-lg bg-[#1e823b] px-4 py-3 text-sm font-bold text-white transition hover:bg-[#17692f] disabled:cursor-not-allowed disabled:opacity-70"
                   >
                     <Camera className="h-4 w-4" />
                     <span>{isScanning ? 'SCANNING...' : 'SCAN PRESCRIPTION'}</span>
@@ -808,21 +1098,21 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => window.print()}
-                    className="flex items-center justify-center gap-2 rounded-lg bg-[#0d6efd] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#0b5ed7]"
+                    className="flex min-h-[48px] items-center justify-center gap-2 rounded-lg bg-[#0d6efd] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#0b5ed7]"
                   >
                     <Printer className="h-4 w-4" />
                     <span>Print</span>
                   </button>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
                   <div className="flex flex-wrap items-center gap-3">
-                    <label className="inline-flex cursor-pointer items-center gap-2 select-none">
+                    <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-2 select-none">
                       <input
                         type="checkbox"
                         checked={useRearCamera}
                         onChange={(e) => setUseRearCamera(e.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-slate-300 text-[#1e823b] focus:ring-[#1e823b]"
+                        className="h-4 w-4 rounded border-slate-300 text-[#1e823b] focus:ring-[#1e823b] dark:border-slate-600 dark:bg-slate-800"
                       />
                       <span>Use Rear Camera</span>
                     </label>
@@ -830,15 +1120,15 @@ export default function App() {
                     <div
                       role="group"
                       aria-label="Scan Read Mode"
-                      className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]"
+                      className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-800"
                     >
                       <button
                         type="button"
                         onClick={() => setReadMode('fast')}
-                        className={`rounded-md px-2.5 py-0.5 font-semibold transition ${
+                        className={`min-h-[30px] rounded-md px-2.5 py-0.5 font-semibold transition ${
                           readMode === 'fast'
-                            ? 'bg-white text-[#1e823b] shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
+                            ? 'bg-white text-[#1e823b] shadow-xs dark:bg-slate-700 dark:text-emerald-300'
+                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                         }`}
                       >
                         Fast
@@ -846,10 +1136,10 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setReadMode('deep')}
-                        className={`rounded-md px-2.5 py-0.5 font-semibold transition ${
+                        className={`min-h-[30px] rounded-md px-2.5 py-0.5 font-semibold transition ${
                           readMode === 'deep'
-                            ? 'bg-white text-[#0d6efd] shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
+                            ? 'bg-white text-[#0d6efd] shadow-xs dark:bg-slate-700 dark:text-blue-300'
+                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                         }`}
                       >
                         Deep Read
@@ -858,12 +1148,12 @@ export default function App() {
                   </div>
 
                   {lastScanTiming ? (
-                    <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                    <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
                       Scanned in {(lastScanTiming.totalMs / 1000).toFixed(1)}s ·{' '}
                       {lastScanTiming.readMode === 'deep' ? 'Deep' : 'Fast'}
                     </span>
                   ) : (
-                    <span className="text-[11px] text-slate-400">
+                    <span className="text-[11px] text-slate-400 dark:text-slate-500">
                       Drag &amp; drop an image or press Ctrl+V / Cmd+V to paste
                     </span>
                   )}
@@ -874,33 +1164,37 @@ export default function App() {
               {(isScanning || scanFile || showReviewBanner) && (
                 <section className="space-y-3">
                   {isScanning && (
-                    <div className="flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50/70 p-3">
+                    <div className="flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50/70 p-3 dark:border-blue-800 dark:bg-blue-950/40">
                       {thumbnailUrl && (
                         <img
                           src={thumbnailUrl}
                           alt="Prescription preview"
-                          className="h-14 w-14 shrink-0 rounded-lg border border-blue-200 object-cover"
+                          className="h-14 w-14 shrink-0 rounded-lg border border-blue-200 object-cover dark:border-blue-800"
                         />
                       )}
                       <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="text-xs font-semibold text-blue-900">
+                        <div className="text-xs font-semibold text-blue-900 dark:text-blue-200">
                           {scanStage === 1
                             ? 'Optimizing prescription image...'
                             : 'Deciphering doctor handwriting...'}
                         </div>
-                        <div className="h-2 w-full overflow-hidden rounded-full bg-blue-100">
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-blue-100 dark:bg-blue-900/60">
                           <div
                             className={`h-full rounded-full bg-[#0d6efd] transition-all duration-700 ${
                               scanStage === 1 ? 'w-2/5 animate-pulse' : 'w-4/5 animate-pulse'
                             }`}
                           />
                         </div>
-                        <div className="flex items-center gap-3 text-[10px] font-medium text-blue-700">
-                          <span className={scanStage >= 1 ? 'font-bold text-blue-900' : ''}>
+                        <div className="flex items-center gap-3 text-[10px] font-medium text-blue-700 dark:text-blue-300">
+                          <span className={scanStage >= 1 ? 'font-bold text-blue-900 dark:text-blue-100' : ''}>
                             1. Optimize
                           </span>
                           <span
-                            className={scanStage >= 2 ? 'font-bold text-blue-900' : 'opacity-60'}
+                            className={
+                              scanStage >= 2
+                                ? 'font-bold text-blue-900 dark:text-blue-100'
+                                : 'opacity-60'
+                            }
                           >
                             2. Extract Rx
                           </span>
@@ -914,7 +1208,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setMobileViewerOpen((prev) => !prev)}
-                        className="flex w-full items-center justify-between rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                        className="flex min-h-[44px] w-full items-center justify-between rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                       >
                         <span>Inspect Original Scan (Zoom / Rotate)</span>
                         {mobileViewerOpen ? (
@@ -934,9 +1228,9 @@ export default function App() {
                   {showReviewBanner && (
                     <div
                       role="alert"
-                      className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+                      className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
                     >
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                       <div>
                         <span className="font-bold">Verification Required: </span>
                         {flaggedMedCount > 0 ? (
@@ -957,18 +1251,93 @@ export default function App() {
               )}
 
               {/* Compact Clinical Safety Note */}
-              <p className="text-[11px] leading-snug text-slate-500">
+              <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
                 Clinical safety reminder: always verify drug names, strengths, and dosages against
                 the original prescription before dispensing.
               </p>
 
-              {/* Section 4 — Patient & Clinical Form Grid */}
+              {/* Section 4 — Patient & Clinical Form Grid (Phone Number FIRST) */}
               <section className="space-y-3">
+                <div>
+                  <label
+                    htmlFor="patient-phone"
+                    className="mb-1 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300"
+                  >
+                    <Phone className="h-3.5 w-3.5 text-[#1e823b] dark:text-emerald-400" />
+                    <span>Phone Number (Primary ID)</span>
+                  </label>
+                  <input
+                    id="patient-phone"
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
+                    value={prescription.patient.phone ?? ''}
+                    onChange={(e) =>
+                      setPrescription((prev) => ({
+                        ...prev,
+                        patient: { ...prev.patient, phone: e.target.value || null },
+                      }))
+                    }
+                    placeholder="e.g. 98765 43210 (Primary ID for records & search)"
+                    className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base font-medium tabular-nums text-slate-900 placeholder:font-normal placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[40px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                  />
+
+                  {phoneMatch && (
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-200">
+                      <span className="min-w-0 flex-1 font-medium">
+                        Existing record:{' '}
+                        <span className="font-bold">{phoneMatch.patient_name}</span>
+                        {phoneMatch.age_sex ? ` (${phoneMatch.age_sex})` : ''} ·{' '}
+                        {phoneMatch.visit_count}{' '}
+                        {phoneMatch.visit_count === 1 ? 'visit' : 'visits'}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPrescription((prev) => ({
+                              ...prev,
+                              patient: {
+                                ...prev.patient,
+                                name:
+                                  prev.patient.name && prev.patient.name.trim()
+                                    ? prev.patient.name
+                                    : phoneMatch.patient_name === 'Unnamed Patient'
+                                    ? prev.patient.name
+                                    : phoneMatch.patient_name,
+                                age_sex:
+                                  prev.patient.age_sex && prev.patient.age_sex.trim()
+                                    ? prev.patient.age_sex
+                                    : phoneMatch.age_sex,
+                              },
+                            }));
+                            vibrateLight();
+                          }}
+                          className="min-h-[32px] rounded-lg border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-bold text-blue-800 hover:bg-blue-100 dark:border-blue-700 dark:bg-slate-900 dark:text-blue-200 dark:hover:bg-blue-900/50"
+                        >
+                          Fill Name/Age
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecordsInitialKey(phoneMatch.patient_key);
+                            setActiveTab('records');
+                            bumpRecords();
+                          }}
+                          className="min-h-[32px] rounded-lg bg-[#0d6efd] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#0b5ed7]"
+                        >
+                          Open History
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-12 gap-3">
                   <div className="col-span-6">
                     <label
                       htmlFor="patient-name"
-                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600"
+                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
                     >
                       Patient Name
                     </label>
@@ -983,14 +1352,14 @@ export default function App() {
                         }))
                       }
                       placeholder="Full Name"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[38px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                     />
                   </div>
 
                   <div className="col-span-3">
                     <label
                       htmlFor="patient-age-sex"
-                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600"
+                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
                     >
                       Age / Sex
                     </label>
@@ -1005,14 +1374,14 @@ export default function App() {
                         }))
                       }
                       placeholder="e.g. 34/M"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[38px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                     />
                   </div>
 
                   <div className="col-span-3">
                     <label
                       htmlFor="patient-date"
-                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600"
+                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
                     >
                       Date
                     </label>
@@ -1027,7 +1396,7 @@ export default function App() {
                         }))
                       }
                       placeholder="YYYY-MM-DD"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[38px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                     />
                   </div>
                 </div>
@@ -1036,7 +1405,7 @@ export default function App() {
                   <div>
                     <label
                       htmlFor="vitals-complaints"
-                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600"
+                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
                     >
                       Vitals / Complaints
                     </label>
@@ -1051,14 +1420,14 @@ export default function App() {
                         }))
                       }
                       placeholder="BP, Temp, Chief Complaints"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[38px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                     />
                   </div>
 
                   <div>
                     <label
                       htmlFor="diagnosis"
-                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600"
+                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
                     >
                       Diagnosis
                     </label>
@@ -1073,7 +1442,7 @@ export default function App() {
                         }))
                       }
                       placeholder="Clinical Diagnosis"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[38px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                     />
                   </div>
                 </div>
@@ -1089,7 +1458,7 @@ export default function App() {
               <section className="space-y-2">
                 <label
                   htmlFor="investigation-input"
-                  className="block text-[11px] font-bold uppercase tracking-wider text-slate-600"
+                  className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
                 >
                   Investigations Ordered
                 </label>
@@ -1099,14 +1468,14 @@ export default function App() {
                     {prescription.investigations_ordered.map((inv, index) => (
                       <span
                         key={`${inv}-${index}`}
-                        className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-800"
+                        className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                       >
                         <span>{inv}</span>
                         <button
                           type="button"
                           onClick={() => handleRemoveInvestigation(index)}
                           aria-label={`Remove ${inv}`}
-                          className="rounded-full p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+                          className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded-full p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -1128,12 +1497,12 @@ export default function App() {
                       }
                     }}
                     placeholder="Add test (e.g. HbA1c, Lipid profile)"
-                    className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[36px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                   />
                   <button
                     type="button"
                     onClick={handleAddInvestigation}
-                    className="shrink-0 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    className="min-h-[44px] shrink-0 rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     Add
                   </button>
@@ -1142,7 +1511,7 @@ export default function App() {
 
               {/* Section 7 — Advice & Follow-Up */}
               <section className="space-y-2">
-                <h2 className="border-b border-slate-200 pb-2 text-sm font-bold text-slate-900">
+                <h2 className="border-b border-slate-200 pb-2 text-sm font-bold text-slate-900 dark:border-slate-800 dark:text-slate-100">
                   Advice &amp; Follow-Up
                 </h2>
                 <textarea
@@ -1156,18 +1525,18 @@ export default function App() {
                     }))
                   }
                   placeholder={'Diabetic diet\nRBS monitoring at home'}
-                  className="w-full resize-none overflow-hidden rounded-lg border border-slate-300 px-3 py-2 text-sm leading-relaxed focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full resize-none overflow-hidden rounded-lg border border-slate-300 bg-white px-3 py-2 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                 />
               </section>
 
               {/* Section 8 — Bottom Utility Row */}
-              <section className="space-y-3 border-t border-slate-200 pt-4">
+              <section className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={isSavingRecord}
                     onClick={() => void handleSaveRecord()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-900 disabled:opacity-60"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-900 disabled:opacity-60 sm:min-h-[36px] dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
                   >
                     <Save className="h-3.5 w-3.5" />
                     <span>
@@ -1185,7 +1554,7 @@ export default function App() {
                       setActiveTab('records');
                       bumpRecords();
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     <History className="h-3.5 w-3.5" />
                     <span>History</span>
@@ -1194,7 +1563,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setShowRawOcr((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     <FileText className="h-3.5 w-3.5" />
                     <span>Raw OCR Text</span>
@@ -1203,7 +1572,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleClearForm}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700 sm:ml-auto"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700 sm:ml-auto sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-red-800 dark:hover:bg-red-950/40 dark:hover:text-red-400"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span>Clear Form</span>
@@ -1211,12 +1580,12 @@ export default function App() {
                 </div>
 
                 {showRawOcr && (
-                  <div className="space-y-2 rounded-xl border border-slate-300 bg-slate-50 p-3 font-mono text-xs text-slate-800">
+                  <div className="space-y-2 rounded-xl border border-slate-300 bg-slate-50 p-3 font-mono text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200">
                     {hasRawOcr ? (
                       <>
                         {prescription.raw_transcription && (
                           <div>
-                            <div className="mb-1 font-sans text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                            <div className="mb-1 font-sans text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                               Raw Transcription
                             </div>
                             <pre className="whitespace-pre-wrap break-words leading-relaxed">
@@ -1225,11 +1594,11 @@ export default function App() {
                           </div>
                         )}
                         {prescription.unclear_or_missed_notes.length > 0 && (
-                          <div className="border-t border-slate-200 pt-2">
-                            <div className="mb-1 font-sans text-[10px] font-bold uppercase tracking-wider text-amber-700">
+                          <div className="border-t border-slate-200 pt-2 dark:border-slate-700">
+                            <div className="mb-1 font-sans text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
                               Unclear or Missed Notes
                             </div>
-                            <ul className="list-disc space-y-0.5 pl-4 text-amber-900">
+                            <ul className="list-disc space-y-0.5 pl-4 text-amber-900 dark:text-amber-200">
                               {prescription.unclear_or_missed_notes.map((note, idx) => (
                                 <li key={idx}>{note}</li>
                               ))}
@@ -1238,7 +1607,7 @@ export default function App() {
                         )}
                       </>
                     ) : (
-                      <span className="font-sans text-slate-500">
+                      <span className="font-sans text-slate-500 dark:text-slate-400">
                         No raw OCR text available yet.
                       </span>
                     )}
@@ -1248,9 +1617,11 @@ export default function App() {
             </main>
           </div>
         ) : (
-          /* VIEW 2: PAST RECORDS WORKSPACE (Mobile Drill-Down + PC Master-Detail) */
+          /* VIEW 2: PAST RECORDS WORKSPACE */
           <PastRecordsView
             refreshKey={recordsRefreshKey}
+            initialSelectedKey={recordsInitialKey}
+            onConsumeInitialSelectedKey={() => setRecordsInitialKey(null)}
             onCopyToNewRx={handleCopyToNewRx}
             onEditRecord={handleEditHistoricalRecord}
             onNewBlankForPatient={handleNewBlankForPatient}
@@ -1260,10 +1631,62 @@ export default function App() {
         )}
       </div>
 
+      {/* Optional Clinic Passcode Lock Modal */}
+      {pinModalOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs print:hidden">
+          <form
+            onSubmit={(e) => void handleUnlockSubmit(e)}
+            className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+          >
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900">
+                <Lock className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Unlock Clinic Access
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Enter the clinic PIN to continue (stored for this tab only).
+                </p>
+              </div>
+            </div>
+
+            <input
+              type="password"
+              autoComplete="off"
+              autoFocus
+              value={pinInput}
+              onChange={(e) => {
+                setPinInput(e.target.value);
+                if (pinError) {
+                  setPinError(null);
+                }
+              }}
+              placeholder="Enter clinic PIN"
+              aria-label="Clinic Access PIN"
+              className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+
+            {pinError && (
+              <p className="text-xs font-medium text-red-600 dark:text-red-400">{pinError}</p>
+            )}
+
+            <button
+              type="submit"
+              disabled={isUnlocking || !pinInput.trim()}
+              className="flex min-h-[48px] w-full items-center justify-center rounded-xl bg-[#0d6efd] px-4 py-2.5 text-sm font-bold text-white transition hover:bg-[#0b5ed7] disabled:opacity-60"
+            >
+              {isUnlocking ? 'Unlocking...' : 'Unlock'}
+            </button>
+          </form>
+        </div>
+      )}
+
       {/* Mobile-Native Fixed Bottom Tab Bar (no transform/filter on ancestors) */}
       <nav
         aria-label="Mobile Navigation"
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 pb-[max(8px,env(safe-area-inset-bottom))] shadow-lg lg:hidden print:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 pb-[max(8px,env(safe-area-inset-bottom))] shadow-lg lg:hidden dark:border-slate-800 dark:bg-slate-900/95 print:hidden"
       >
         <div className="mx-auto grid max-w-md grid-cols-2 px-2 pt-1">
           <button
@@ -1272,8 +1695,8 @@ export default function App() {
             onClick={() => setActiveTab('editor')}
             className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-bold transition ${
               activeTab === 'editor'
-                ? 'text-[#1e823b]'
-                : 'text-slate-500 active:bg-slate-100'
+                ? 'text-[#1e823b] dark:text-emerald-400'
+                : 'text-slate-500 active:bg-slate-100 dark:text-slate-400 dark:active:bg-slate-800'
             }`}
           >
             <ScanLine className="h-5 w-5" />
@@ -1289,8 +1712,8 @@ export default function App() {
             }}
             className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-bold transition ${
               activeTab === 'records'
-                ? 'text-[#0d6efd]'
-                : 'text-slate-500 active:bg-slate-100'
+                ? 'text-[#0d6efd] dark:text-blue-400'
+                : 'text-slate-500 active:bg-slate-100 dark:text-slate-400 dark:active:bg-slate-800'
             }`}
           >
             <span className="relative inline-flex">
@@ -1307,7 +1730,7 @@ export default function App() {
       </nav>
 
       {/* Dedicated Print-Only Clinical Sheet */}
-      <div className="hidden print:block">
+      <div className="hidden bg-white text-black print:block print:bg-white print:text-black">
         <PrintView prescription={prescription} />
       </div>
     </>

@@ -24,6 +24,7 @@ from app.schemas import (
     PrescriptionRecord,
     PrescriptionSummary,
 )
+from app.utils_phone import normalize_phone
 
 _CREATE_PROVIDER_SETTINGS_SQL = """
 CREATE TABLE IF NOT EXISTS provider_settings (
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS provider_settings (
 _CREATE_PRESCRIPTIONS_SQL = """
 CREATE TABLE IF NOT EXISTS prescriptions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    patient_phone TEXT,
     patient_name TEXT,
     visit_date TEXT,
     diagnosis TEXT NOT NULL DEFAULT '',
@@ -49,6 +51,9 @@ CREATE TABLE IF NOT EXISTS prescriptions (
     updated_at TEXT NOT NULL
 )
 """
+
+_ALTER_ADD_PHONE_SQL = "ALTER TABLE prescriptions ADD COLUMN patient_phone TEXT"
+_CREATE_PHONE_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_prescriptions_phone ON prescriptions(patient_phone)"
 
 _init_cache_key: Optional[tuple[bool, str]] = None
 _init_lock: Optional[asyncio.Lock] = None
@@ -189,11 +194,23 @@ async def _create_tables() -> None:
                 (_CREATE_PRESCRIPTIONS_SQL, []),
             ]
         )
+        try:
+            await _turso_pipeline([(_ALTER_ADD_PHONE_SQL, [])])
+        except Exception:
+            # Column already exists on migrated databases.
+            pass
+        await _turso_pipeline([(_CREATE_PHONE_INDEX_SQL, [])])
         return
 
     async with _open_db() as conn:
         await conn.execute(_CREATE_PROVIDER_SETTINGS_SQL)
         await conn.execute(_CREATE_PRESCRIPTIONS_SQL)
+        try:
+            await conn.execute(_ALTER_ADD_PHONE_SQL)
+        except Exception:
+            # Column already exists on migrated databases.
+            pass
+        await conn.execute(_CREATE_PHONE_INDEX_SQL)
         await conn.commit()
 
 
@@ -419,6 +436,21 @@ async def get_provider_setting(provider: Optional[str] = None) -> Optional[dict[
     return _row_to_provider_dict(row)
 
 
+async def delete_provider_setting(provider: str) -> bool:
+    """Delete a stored provider API key row by provider name."""
+    await ensure_db_initialized()
+    sql = "DELETE FROM provider_settings WHERE provider = ?"
+
+    if is_turso_enabled():
+        results = await _turso_pipeline([(sql, [provider])])
+        return results[0]["affected_row_count"] > 0
+
+    async with _open_db() as conn:
+        cursor = await conn.execute(sql, (provider,))
+        await conn.commit()
+        return cursor.rowcount > 0
+
+
 async def create_prescription(data: PrescriptionExtractionResponse) -> PrescriptionRecord:
     """Insert a new prescription record and return it."""
     await ensure_db_initialized()
@@ -426,12 +458,13 @@ async def create_prescription(data: PrescriptionExtractionResponse) -> Prescript
     payload_json = data.model_dump_json()
     sql = """
         INSERT INTO prescriptions (
-            patient_name, visit_date, diagnosis, overall_confidence,
+            patient_phone, patient_name, visit_date, diagnosis, overall_confidence,
             medication_count, payload_json, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     """
     params = [
+        normalize_phone(data.patient.phone),
         data.patient.name,
         data.patient.date,
         data.clinical.diagnosis,
@@ -467,8 +500,8 @@ async def list_prescriptions() -> list[PrescriptionSummary]:
     await ensure_db_initialized()
     sql = """
         SELECT
-            id, patient_name, visit_date, diagnosis, overall_confidence,
-            medication_count, created_at, updated_at
+            id, patient_phone, patient_name, visit_date, diagnosis, overall_confidence,
+            medication_count, payload_json, created_at, updated_at
         FROM prescriptions
         ORDER BY updated_at DESC, id DESC
     """
@@ -481,19 +514,30 @@ async def list_prescriptions() -> list[PrescriptionSummary]:
             cursor = await conn.execute(sql)
             rows = list(await cursor.fetchall())
 
-    return [
-        PrescriptionSummary(
-            id=int(row["id"]),
-            patient_name=row["patient_name"],
-            visit_date=row["visit_date"],
-            diagnosis=row["diagnosis"],
-            overall_confidence=row["overall_confidence"],
-            medication_count=int(row["medication_count"]),
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
+    summaries: list[PrescriptionSummary] = []
+    for row in rows:
+        phone = row["patient_phone"]
+        if not phone and row["payload_json"]:
+            try:
+                raw_payload = json.loads(row["payload_json"])
+                raw_phone = (raw_payload.get("patient") or {}).get("phone")
+                phone = normalize_phone(raw_phone)
+            except Exception:
+                phone = None
+        summaries.append(
+            PrescriptionSummary(
+                id=int(row["id"]),
+                patient_phone=phone,
+                patient_name=row["patient_name"],
+                visit_date=row["visit_date"],
+                diagnosis=row["diagnosis"],
+                overall_confidence=row["overall_confidence"],
+                medication_count=int(row["medication_count"]),
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+            )
         )
-        for row in rows
-    ]
+    return summaries
 
 
 async def get_prescription(prescription_id: int) -> Optional[PrescriptionRecord]:
@@ -527,6 +571,7 @@ async def update_prescription(
     select_sql = "SELECT created_at FROM prescriptions WHERE id = ?"
     update_sql = """
         UPDATE prescriptions SET
+            patient_phone = ?,
             patient_name = ?,
             visit_date = ?,
             diagnosis = ?,
@@ -537,6 +582,7 @@ async def update_prescription(
         WHERE id = ?
     """
     update_params = [
+        normalize_phone(data.patient.phone),
         data.patient.name,
         data.patient.date,
         data.clinical.diagnosis,

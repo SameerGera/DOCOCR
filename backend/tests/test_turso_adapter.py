@@ -181,10 +181,17 @@ async def test_turso_create_and_get_prescription(monkeypatch: pytest.MonkeyPatch
         assert call["auth"] == "Bearer test-token"
         assert call["body"]["requests"][-1] == {"type": "close"}
 
-    insert_args = captured[1]["body"]["requests"][0]["stmt"]["args"]
-    assert insert_args[4] == {"type": "integer", "value": "1"}
+    insert_call = next(
+        c for c in captured if "INSERT INTO prescriptions" in c["body"]["requests"][0]["stmt"]["sql"]
+    )
+    insert_args = insert_call["body"]["requests"][0]["stmt"]["args"]
+    # patient_phone (0), patient_name (1), visit_date (2), diagnosis (3), overall_confidence (4), medication_count (5)
+    assert insert_args[5] == {"type": "integer", "value": "1"}
 
-    get_args = captured[2]["body"]["requests"][0]["stmt"]["args"]
+    get_call = next(
+        c for c in captured if "SELECT * FROM prescriptions" in c["body"]["requests"][0]["stmt"]["sql"]
+    )
+    get_args = get_call["body"]["requests"][0]["stmt"]["args"]
     assert get_args == [{"type": "integer", "value": "42"}]
 
 
@@ -266,9 +273,12 @@ async def test_turso_upsert_provider_setting_single_pipeline(
     assert saved["is_active"] is True
     assert saved["base_url"] is None
 
-    # First call is init_db (CREATE TABLE x2); second call is single pipeline UPDATE + INSERT + SELECT
-    assert len(captured) == 2
-    upsert_reqs = captured[1]["body"]["requests"]
+    # Init runs CREATE TABLE x2, idempotent ALTER TABLE, and CREATE INDEX; upsert runs in 1 pipeline.
+    upsert_calls = [
+        c for c in captured if "UPDATE provider_settings SET is_active = 0" in c["body"]["requests"][0]["stmt"]["sql"]
+    ]
+    assert len(upsert_calls) == 1
+    upsert_reqs = upsert_calls[0]["body"]["requests"]
     assert len(upsert_reqs) == 4
     assert "UPDATE provider_settings SET is_active = 0" in upsert_reqs[0]["stmt"]["sql"]
     assert "INSERT INTO provider_settings" in upsert_reqs[1]["stmt"]["sql"]

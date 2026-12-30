@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 
 from app.database import (
+    delete_provider_setting,
     get_provider_setting,
     list_provider_settings,
     update_provider_model,
@@ -17,12 +18,20 @@ from app.schemas import (
     ModelInfo,
     ProviderType,
     SaveApiKeyRequest,
+    SaveApiKeyResponse,
     SettingsListResponse,
     TestApiKeyRequest,
     TestApiKeyResponse,
     UpdateModelRequest,
 )
-from app.security import decrypt_key, encrypt_key, mask_key, redact_secret
+from app.security import (
+    decrypt_key,
+    encrypt_key,
+    mask_key,
+    redact_secret,
+    sanitize_and_validate_api_key,
+    validate_base_url,
+)
 from app.services.llm_router import (
     LLMProviderError,
     OPENROUTER_DEFAULT_BASE_URL,
@@ -47,6 +56,13 @@ def _to_masked(row: dict) -> MaskedProviderSetting:
     )
 
 
+def _checked_base_url(base_url: str | None) -> str | None:
+    try:
+        return validate_base_url(base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/api-key", response_model=SettingsListResponse)
 async def get_api_keys() -> SettingsListResponse:
     """List saved providers with masked keys only."""
@@ -61,33 +77,49 @@ async def get_api_keys() -> SettingsListResponse:
     return SettingsListResponse(active_provider=active_provider, providers=providers)
 
 
-@router.post("/api-key", response_model=MaskedProviderSetting)
-async def save_api_key(payload: SaveApiKeyRequest) -> MaskedProviderSetting:
-    """Encrypt and save a provider API key in SQLite, auto-picking a live model if omitted."""
-    base_url = (payload.base_url or "").strip() or None
+@router.post("/api-key", response_model=SaveApiKeyResponse)
+async def save_api_key(payload: SaveApiKeyRequest) -> SaveApiKeyResponse:
+    """Sanitize, verify, encrypt, and save a provider API key, returning live models."""
+    try:
+        clean_key = sanitize_and_validate_api_key(payload.provider, payload.api_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    base_url = _checked_base_url(payload.base_url)
     if payload.provider == "openrouter" and base_url is None:
         base_url = OPENROUTER_DEFAULT_BASE_URL
 
-    explicit_model = (payload.model_name or "").strip()
-    if explicit_model:
-        model_name = explicit_model
-    else:
-        model_name = ""
+    raw_models: list[dict[str, str]] = []
+    if payload.verify:
         try:
-            live_models = await list_provider_models(
+            raw_models = await list_provider_models(
                 provider=payload.provider,
-                api_key=payload.api_key,
+                api_key=clean_key,
                 base_url=base_url,
             )
-            recommended = pick_recommended_model(payload.provider, live_models)
-            if recommended:
-                model_name = recommended
-        except LLMProviderError:
-            pass
-        if not model_name:
-            model_name = resolve_default_model(payload.provider)
+        except LLMProviderError as exc:
+            if exc.status_code in (401, 403):
+                raise
+            # If the provider endpoint is momentarily unreachable/rate-limited,
+            # propagate 429/400/503/504? Reject invalid keys strictly (401/403);
+            # fall back only when listing isn't possible without overwriting on auth failure.
+            if exc.status_code in (400,):
+                raise
 
-    encrypted = encrypt_key(payload.api_key)
+    explicit_model = (payload.model_name or "").strip()
+    recommended = pick_recommended_model(payload.provider, raw_models)
+    live_ids = {m["id"] for m in raw_models}
+
+    if explicit_model and (not raw_models or explicit_model in live_ids):
+        model_name = explicit_model
+    elif recommended:
+        model_name = recommended
+    elif explicit_model:
+        model_name = explicit_model
+    else:
+        model_name = resolve_default_model(payload.provider)
+
+    encrypted = encrypt_key(clean_key)
     saved = await upsert_provider_setting(
         provider=payload.provider,
         encrypted_api_key=encrypted,
@@ -95,23 +127,37 @@ async def save_api_key(payload: SaveApiKeyRequest) -> MaskedProviderSetting:
         base_url=base_url,
         set_active=payload.set_active,
     )
-    return MaskedProviderSetting(
+    models = [ModelInfo(id=item["id"], display_name=item["display_name"]) for item in raw_models]
+    return SaveApiKeyResponse(
         provider=saved["provider"],
         model_name=saved["model_name"],
         base_url=saved["base_url"],
-        masked_key=mask_key(payload.api_key),
+        masked_key=mask_key(clean_key),
         is_active=bool(saved["is_active"]),
         updated_at=saved["updated_at"],
+        models=models,
     )
+
+
+@router.delete("/api-key/{provider}")
+async def delete_api_key(provider: ProviderType) -> dict[str, object]:
+    """Delete the stored encrypted API key for the given provider."""
+    await delete_provider_setting(provider)
+    return {"deleted": True, "provider": provider}
 
 
 @router.post("/models", response_model=ListModelsResponse)
 async def list_models_endpoint(payload: ListModelsRequest) -> ListModelsResponse:
     """Discover live vision/chat models from the provider API using a submitted or saved key."""
     api_key = (payload.api_key or "").strip()
-    base_url = (payload.base_url or "").strip() or None
+    base_url = _checked_base_url(payload.base_url)
 
-    if not api_key:
+    if api_key:
+        try:
+            api_key = sanitize_and_validate_api_key(payload.provider, api_key)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
         stored = await get_provider_setting(payload.provider)
         if stored is not None:
             api_key = decrypt_key(stored["encrypted_api_key"])
@@ -148,8 +194,7 @@ async def update_model_endpoint(payload: UpdateModelRequest) -> MaskedProviderSe
 
     base_url: str | None = None
     if payload.base_url is not None:
-        cleaned_base = payload.base_url.strip()
-        base_url = cleaned_base or None
+        base_url = _checked_base_url(payload.base_url)
 
     updated = await update_provider_model(
         provider=payload.provider,
@@ -170,9 +215,14 @@ async def test_saved_or_submitted_key(payload: TestApiKeyRequest) -> TestApiKeyR
     """Verify a submitted API key or the saved key for the given provider."""
     api_key = (payload.api_key or "").strip()
     model_name = payload.model_name
-    base_url = (payload.base_url or "").strip() or None
+    base_url = _checked_base_url(payload.base_url)
 
-    if not api_key:
+    if api_key:
+        try:
+            api_key = sanitize_and_validate_api_key(payload.provider, api_key)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
         stored = await get_provider_setting(payload.provider)
         if stored is None:
             raise HTTPException(

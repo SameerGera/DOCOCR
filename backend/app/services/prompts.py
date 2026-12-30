@@ -17,6 +17,7 @@ _SHARED_CLINICAL_RULES = """Follow these strict rules:
 - Meal timing: AC / B/F = Before food, PC / A/F = After food, Empty stomach = Before breakfast.
 - Duration: x 5d / x 5/7 (5 days), x 2w (2 weeks), x 1m (1 month), cont. (continue).
 - Clinical notes: c/o (complaints of), h/o (history of), k/c/o (known case of), O/E (on examination), RBS/FBS/PPBS (blood sugar tests), Adv (advice), R/A (review after), F/U (follow-up).
+- Contact extraction: extract any written patient phone/mobile number (Ph, Mob, M:, Tel, or standalone 10-digit Indian mobile number) into "patient.phone".
 
 3. COMPACT OUTPUT SPEED RULE:
 - OMIT any JSON key whose value is null, empty string "", or empty array [].
@@ -27,7 +28,7 @@ _SHARED_CLINICAL_RULES = """Follow these strict rules:
 _BASE_SCHEMA_HINT = """Schema keys (omit any null/empty keys):
 - overall_confidence: "high" | "medium" | "low" (omit if "high")
 - doctor_info: {doctor_name, clinic_name, registration_no}
-- patient: {name, age_sex, date}
+- patient: {phone (string | null, mobile/contact number if written, e.g. "9876543210"), name, age_sex, date}
 - clinical: {vitals_and_complaints, diagnosis}
 - medications: [{form, name, generic_composition, strength, dosage_pattern, frequency, timing, duration, instructions, confidence, needs_review, uncertainty_note}]
 - investigations_ordered: [string]
@@ -69,7 +70,7 @@ Allowed top-level keys:
 - raw_transcription (string, optional)
 - overall_confidence ("high" | "medium" | "low")
 - doctor_info (object: doctor_name, clinic_name, registration_no)
-- patient (object: name, age_sex, date)
+- patient (object: phone, name, age_sex, date)
 - clinical (object: vitals_and_complaints, diagnosis)
 - medications (array of objects: form, name, generic_composition, strength, dosage_pattern, frequency, timing, duration, instructions, confidence, needs_review, uncertainty_note)
 - investigations_ordered (array of strings)

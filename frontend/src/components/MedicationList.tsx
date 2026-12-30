@@ -50,12 +50,12 @@ export default function MedicationList({ medications, onChange }: MedicationList
 
   return (
     <section className="space-y-3">
-      <h2 className="border-b border-slate-200 pb-2 text-sm font-bold text-slate-900">
+      <h2 className="border-b border-slate-200 pb-2 text-sm font-bold text-slate-900 dark:border-slate-800 dark:text-slate-100">
         Rx — Medications (Editable)
       </h2>
 
       {medications.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-4 text-center text-xs text-slate-500">
+        <p className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-4 text-center text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-400">
           No medications listed yet. Scan a prescription or click &ldquo;+ Add Medicine&rdquo;.
         </p>
       ) : (
@@ -73,8 +73,8 @@ export default function MedicationList({ medications, onChange }: MedicationList
                 key={index}
                 className={`rounded-xl border p-3 transition ${
                   flagged
-                    ? 'border-amber-200 border-l-4 border-l-amber-500 bg-amber-50/50'
-                    : 'border-slate-200 bg-slate-50/40'
+                    ? 'border-amber-200 border-l-4 border-l-amber-500 bg-amber-50/50 dark:border-amber-700 dark:border-l-amber-500 dark:bg-amber-950/40'
+                    : 'border-slate-200 bg-slate-50/40 dark:border-slate-800 dark:bg-slate-800/40'
                 }`}
               >
                 {/* Row A: Form + Medicine Name + Strength + Delete */}
@@ -83,7 +83,7 @@ export default function MedicationList({ medications, onChange }: MedicationList
                     aria-label={`Medication ${index + 1} form`}
                     value={med.form ?? ''}
                     onChange={(e) => updateMedication(index, { form: e.target.value || null })}
-                    className="col-span-3 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:col-span-2"
+                    className="col-span-3 min-h-[44px] rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-base text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:col-span-2 sm:min-h-[36px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   >
                     {FORM_OPTIONS.map((opt) => (
                       <option key={opt || 'blank'} value={opt}>
@@ -98,7 +98,7 @@ export default function MedicationList({ medications, onChange }: MedicationList
                     value={med.name}
                     onChange={(e) => updateMedication(index, { name: e.target.value })}
                     placeholder="Medicine Name"
-                    className="col-span-7 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:col-span-6"
+                    className="col-span-7 min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:col-span-6 sm:min-h-[36px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                   />
 
                   <input
@@ -107,7 +107,7 @@ export default function MedicationList({ medications, onChange }: MedicationList
                     value={med.strength ?? ''}
                     onChange={(e) => updateMedication(index, { strength: e.target.value || null })}
                     placeholder="500mg"
-                    className="col-span-10 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:col-span-3"
+                    className="col-span-10 min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:col-span-3 sm:min-h-[36px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                   />
 
                   <button
@@ -115,7 +115,7 @@ export default function MedicationList({ medications, onChange }: MedicationList
                     onClick={() => removeMedication(index)}
                     aria-label={`Remove medication ${index + 1}`}
                     title="Remove medication"
-                    className="col-span-2 inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-500 hover:border-red-300 hover:bg-red-50 hover:text-red-600 sm:col-span-1"
+                    className="col-span-2 inline-flex min-h-[44px] items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-500 hover:border-red-300 hover:bg-red-50 hover:text-red-600 sm:col-span-1 sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:border-red-800 dark:hover:bg-red-950/50 dark:hover:text-red-400"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -131,7 +131,7 @@ export default function MedicationList({ medications, onChange }: MedicationList
                       updateMedication(index, { dosage_pattern: e.target.value || null })
                     }
                     placeholder="1-0-1"
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[34px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                   />
                   <input
                     type="text"
@@ -139,7 +139,7 @@ export default function MedicationList({ medications, onChange }: MedicationList
                     value={med.frequency ?? ''}
                     onChange={(e) => updateMedication(index, { frequency: e.target.value || null })}
                     placeholder="Twice daily (BD)"
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[34px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                   />
                   <input
                     type="text"
@@ -147,7 +147,7 @@ export default function MedicationList({ medications, onChange }: MedicationList
                     value={med.timing ?? ''}
                     onChange={(e) => updateMedication(index, { timing: e.target.value || null })}
                     placeholder="After food"
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[34px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                   />
                   <input
                     type="text"
@@ -155,7 +155,7 @@ export default function MedicationList({ medications, onChange }: MedicationList
                     value={med.duration ?? ''}
                     onChange={(e) => updateMedication(index, { duration: e.target.value || null })}
                     placeholder="5 days"
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[34px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                   />
                 </div>
 
@@ -172,7 +172,7 @@ export default function MedicationList({ medications, onChange }: MedicationList
                         })
                       }
                       placeholder="Generic composition (optional)"
-                      className="rounded-lg border border-slate-200 bg-white/80 px-2.5 py-1 text-xs text-slate-600 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      className="min-h-[44px] rounded-lg border border-slate-200 bg-white/80 px-2.5 py-1 text-base text-slate-600 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[32px] sm:text-xs dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:placeholder:text-slate-500"
                     />
                     <input
                       type="text"
@@ -184,14 +184,14 @@ export default function MedicationList({ medications, onChange }: MedicationList
                         })
                       }
                       placeholder="Special instructions / notes (optional)"
-                      className="rounded-lg border border-slate-200 bg-white/80 px-2.5 py-1 text-xs text-slate-600 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      className="min-h-[44px] rounded-lg border border-slate-200 bg-white/80 px-2.5 py-1 text-base text-slate-600 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[32px] sm:text-xs dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:placeholder:text-slate-500"
                     />
                   </div>
                 ) : (
                   <button
                     type="button"
                     onClick={() => toggleNotes(index)}
-                    className="mt-2 text-[11px] font-medium text-slate-500 hover:text-slate-800"
+                    className="mt-2 min-h-[32px] text-[11px] font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                   >
                     + Generic / Notes
                   </button>
@@ -199,9 +199,9 @@ export default function MedicationList({ medications, onChange }: MedicationList
 
                 {/* Clinical Review Warning & Mark Verified */}
                 {flagged && (
-                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-100/70 px-2.5 py-1.5">
-                    <div className="flex min-w-0 items-start gap-1.5 text-xs text-amber-900">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-100/70 px-2.5 py-1.5 dark:border-amber-700 dark:bg-amber-950/60">
+                    <div className="flex min-w-0 items-start gap-1.5 text-xs text-amber-900 dark:text-amber-200">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                       <span className="break-words">
                         {med.uncertainty_note || 'Low confidence — please verify against original scan.'}
                       </span>
@@ -210,7 +210,7 @@ export default function MedicationList({ medications, onChange }: MedicationList
                     <button
                       type="button"
                       onClick={() => markVerified(index)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                      className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-md border border-emerald-300 bg-white px-3 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 sm:min-h-[32px] dark:border-emerald-700 dark:bg-slate-900 dark:text-emerald-300 dark:hover:bg-emerald-950/60"
                     >
                       <Check className="h-3.5 w-3.5" />
                       Mark Verified
@@ -226,7 +226,7 @@ export default function MedicationList({ medications, onChange }: MedicationList
       <button
         type="button"
         onClick={addMedication}
-        className="inline-flex items-center gap-1.5 rounded-lg bg-slate-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-700"
+        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-slate-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600"
       >
         <Plus className="h-4 w-4" />
         Add Medicine

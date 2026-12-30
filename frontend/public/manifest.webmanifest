@@ -1,0 +1,9 @@
+{
+  "name": "Rx Scanner",
+  "short_name": "Rx Scanner",
+  "description": "Handwritten Medical Prescription Scanner & Digitizer",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f1f5f9",
+  "theme_color": "#f1f5f9"
+}

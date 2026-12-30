@@ -9,6 +9,7 @@ export interface DoctorInfo {
 }
 
 export interface PatientInfo {
+  phone?: string | null;
   name: string | null;
   age_sex: string | null;
   date: string | null;
@@ -54,6 +55,7 @@ export interface PrescriptionRecord extends PrescriptionExtractionResponse {
 
 export interface PrescriptionSummary {
   id: number;
+  patient_phone?: string | null;
   patient_name: string | null;
   visit_date: string | null;
   diagnosis: string;
@@ -69,6 +71,7 @@ export interface SaveApiKeyRequest {
   model_name?: string | null;
   base_url?: string | null;
   set_active?: boolean;
+  verify?: boolean;
 }
 
 export interface MaskedProviderSetting {
@@ -78,6 +81,20 @@ export interface MaskedProviderSetting {
   masked_key: string;
   is_active: boolean;
   updated_at: string;
+}
+
+export interface SaveApiKeyResponse extends MaskedProviderSetting {
+  models: ModelInfo[];
+}
+
+export interface DeleteApiKeyResponse {
+  deleted: boolean;
+  provider: ProviderType;
+}
+
+export interface HealthResponse {
+  status: string;
+  auth_required?: boolean;
 }
 
 export interface SettingsListResponse {
@@ -125,6 +142,7 @@ export interface UpdateModelRequest {
 
 export interface PatientHistoryGroup {
   patient_key: string;
+  phone?: string | null;
   patient_name: string;
   age_sex: string | null;
   visit_count: number;
@@ -136,6 +154,7 @@ export interface PatientHistoryGroup {
 
 export interface PatientVisitsResponse {
   patient_key: string;
+  phone?: string | null;
   patient_name: string;
   age_sex: string | null;
   visit_count: number;
@@ -176,6 +195,7 @@ export function createEmptyPrescription(): PrescriptionExtractionResponse {
       registration_no: null,
     },
     patient: {
+      phone: null,
       name: null,
       age_sex: null,
       date: null,

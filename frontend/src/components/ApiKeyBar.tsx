@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { CheckCircle2, KeyRound, Loader2, RefreshCw } from 'lucide-react';
-import { ApiError, fetchProviderModels, updateSavedModel } from '../api/client';
-import type { MaskedProviderSetting, ModelInfo, ProviderType } from '../types/prescription';
+import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2, RefreshCw, Trash2 } from 'lucide-react';
+import { ApiError, deleteApiKey, fetchProviderModels, updateSavedModel } from '../api/client';
+import type {
+  MaskedProviderSetting,
+  ModelInfo,
+  ProviderType,
+  SaveApiKeyResponse,
+} from '../types/prescription';
 
 export const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
 const CUSTOM_MODEL_VALUE = '__custom__';
@@ -24,10 +29,12 @@ interface ApiKeyBarProps {
   onProviderChange: (provider: ProviderType) => void;
   onModelNameChange: (modelName: string) => void;
   onBaseUrlChange: (baseUrl: string) => void;
-  onSaveKey: (apiKey: string) => Promise<MaskedProviderSetting | null>;
+  onSaveKey: (apiKey: string) => Promise<SaveApiKeyResponse | null>;
   onTestKey: (apiKey?: string) => Promise<void>;
   onSavedSettingUpdate: (updated: MaskedProviderSetting) => void;
+  onSavedSettingDelete: (provider: ProviderType) => void;
   onNotifyError: (message: string) => void;
+  onNotifySuccess: (message: string) => void;
 }
 
 export default function ApiKeyBar({
@@ -44,9 +51,14 @@ export default function ApiKeyBar({
   onSaveKey,
   onTestKey,
   onSavedSettingUpdate,
+  onSavedSettingDelete,
   onNotifyError,
+  onNotifySuccess,
 }: ApiKeyBarProps) {
   const [apiKeyInput, setApiKeyInput] = useState('');
+  const [showKey, setShowKey] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [isDeletingKey, setIsDeletingKey] = useState(false);
   const [customMode, setCustomMode] = useState(false);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
@@ -109,17 +121,12 @@ export default function ApiKeyBar({
         setModels(response.models);
 
         const currentModel = options?.preferredModel ?? modelName;
-        const modelExists = response.models.some((m) => m.id === currentModel);
-
         if (!currentModel && response.recommended_model) {
           onModelNameChange(response.recommended_model);
           setCustomMode(false);
           if (options?.persistRecommended) {
             void persistModelIfSaved(targetProvider, response.recommended_model);
           }
-        } else if (currentModel && !modelExists && response.models.length > 0 && options?.preferredModel === undefined) {
-          // Keep current saved/custom model visible without clobbering it
-          setCustomMode(false);
         }
       } catch (err) {
         if (fetchSeqRef.current !== seq) {
@@ -141,7 +148,6 @@ export default function ApiKeyBar({
 
   const hasSavedKeyForProvider = Boolean(savedSetting && savedSetting.provider === provider);
 
-  // Auto-load live models when settings finish loading or provider switches
   useEffect(() => {
     if (!settingsLoaded) {
       return;
@@ -151,9 +157,10 @@ export default function ApiKeyBar({
       return;
     }
 
+    setConfirmDelete(false);
     const typedKey = apiKeyInput.trim();
     const shouldFetch =
-      hasSavedKeyForProvider || provider === 'openrouter' || typedKey.length >= 4;
+      hasSavedKeyForProvider || provider === 'openrouter' || typedKey.length >= 12;
 
     if (!shouldFetch) {
       fetchSeqRef.current += 1;
@@ -163,11 +170,10 @@ export default function ApiKeyBar({
     }
 
     void loadModels(provider, {
-      explicitKey: typedKey.length >= 4 ? typedKey : undefined,
+      explicitKey: typedKey.length >= 12 ? typedKey : undefined,
       preferredModel: savedSetting?.model_name ?? modelName,
-      silentOnError: !hasSavedKeyForProvider && typedKey.length < 4,
+      silentOnError: !hasSavedKeyForProvider && typedKey.length < 12,
     });
-    // Trigger only when initial settings settle or provider / saved-key presence changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settingsLoaded, provider, hasSavedKeyForProvider]);
 
@@ -175,6 +181,7 @@ export default function ApiKeyBar({
     fetchSeqRef.current += 1;
     setModels([]);
     setCustomMode(false);
+    setConfirmDelete(false);
     onProviderChange(nextProvider);
   };
 
@@ -200,7 +207,7 @@ export default function ApiKeyBar({
   const handleRefreshClick = () => {
     const typedKey = apiKeyInput.trim();
     void loadModels(provider, {
-      explicitKey: typedKey.length >= 4 ? typedKey : undefined,
+      explicitKey: typedKey.length >= 12 ? typedKey : undefined,
       preferredModel: modelName,
     });
   };
@@ -215,13 +222,36 @@ export default function ApiKeyBar({
     const saved = await onSaveKey(trimmed);
     if (saved) {
       setApiKeyInput('');
+      setShowKey(false);
       setCustomMode(false);
-      void loadModels(saved.provider, {
-        preferredModel: saved.model_name,
-        persistRecommended: false,
-      });
+      setConfirmDelete(false);
+      if (saved.models && saved.models.length > 0) {
+        setModels(saved.models);
+      } else {
+        void loadModels(saved.provider, {
+          preferredModel: saved.model_name,
+          persistRecommended: false,
+        });
+      }
     } else {
       skipNextAutoFetchRef.current = false;
+    }
+  };
+
+  const handleDeleteSavedKey = async () => {
+    setIsDeletingKey(true);
+    try {
+      await deleteApiKey(provider);
+      setConfirmDelete(false);
+      setModels([]);
+      onModelNameChange('');
+      onSavedSettingDelete(provider);
+      onNotifySuccess(`Removed saved API key for ${provider}.`);
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : 'Failed to remove saved API key.';
+      onNotifyError(msg);
+    } finally {
+      setIsDeletingKey(false);
     }
   };
 
@@ -232,12 +262,9 @@ export default function ApiKeyBar({
 
   const modelInList = models.some((m) => m.id === modelName);
   const showingCustom = customMode;
-  const selectModelValue = showingCustom
-    ? CUSTOM_MODEL_VALUE
-    : modelName
-    ? modelName
-    : '';
-  const canRefresh = hasSavedKeyForProvider || provider === 'openrouter' || apiKeyInput.trim().length >= 4;
+  const selectModelValue = showingCustom ? CUSTOM_MODEL_VALUE : modelName ? modelName : '';
+  const canRefresh =
+    hasSavedKeyForProvider || provider === 'openrouter' || apiKeyInput.trim().length >= 12;
 
   return (
     <section className="space-y-2.5">
@@ -246,7 +273,7 @@ export default function ApiKeyBar({
           aria-label="LLM Provider"
           value={provider}
           onChange={(e) => handleProviderSelect(e.target.value as ProviderType)}
-          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base font-medium text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[34px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
         >
           {PROVIDER_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -261,7 +288,7 @@ export default function ApiKeyBar({
             disabled={isLoadingModels}
             value={isLoadingModels ? '' : selectModelValue}
             onChange={(e) => handleModelSelect(e.target.value)}
-            className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-50 disabled:text-slate-500"
+            className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base font-medium text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-50 disabled:text-slate-500 sm:min-h-[34px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:disabled:bg-slate-800/60 dark:disabled:text-slate-400"
           >
             {isLoadingModels ? (
               <option value="">Loading models from API...</option>
@@ -275,7 +302,7 @@ export default function ApiKeyBar({
                 {modelName && !modelInList && !showingCustom && (
                   <option value={modelName} title={modelName}>
                     {modelName}
-                    {models.length > 0 ? ' (saved)' : ''}
+                    {models.length > 0 ? ' — Saved (unlisted)' : ''}
                   </option>
                 )}
                 {models.map((m) => {
@@ -300,20 +327,54 @@ export default function ApiKeyBar({
             disabled={isLoadingModels || !canRefresh}
             title="Refresh live models from provider API"
             aria-label="Refresh Models"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-[34px] sm:min-w-[34px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${isLoadingModels ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-4 w-4 sm:h-3.5 sm:w-3.5 ${isLoadingModels ? 'animate-spin' : ''}`} />
           </button>
         </div>
 
         {savedSetting && (
-          <span
-            className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700"
-            title={`Saved model: ${savedSetting.model_name}`}
-          >
-            <CheckCircle2 className="h-3 w-3 shrink-0" />
-            Saved: {savedSetting.masked_key}
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+              title={`Saved model: ${savedSetting.model_name}`}
+            >
+              <CheckCircle2 className="h-3 w-3 shrink-0" />
+              Saved: {savedSetting.masked_key}
+            </span>
+
+            {confirmDelete ? (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={isDeletingKey}
+                  onClick={() => void handleDeleteSavedKey()}
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                >
+                  {isDeletingKey && <Loader2 className="h-3 w-3 animate-spin" />}
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  className="inline-flex min-h-[32px] items-center rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                aria-label={`Remove saved ${provider} API key`}
+                title="Remove saved key"
+                className="inline-flex min-h-[32px] items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-red-600 hover:border-red-300 hover:bg-red-50 dark:border-slate-700 dark:bg-slate-800 dark:text-red-400 dark:hover:border-red-800 dark:hover:bg-red-950/40"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>Remove</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -334,14 +395,14 @@ export default function ApiKeyBar({
                   }
                 }}
                 placeholder="Enter exact API model ID"
-                className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[34px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
               />
               {hasSavedKeyForProvider && (
                 <button
                   type="button"
                   onClick={handleCustomModelApply}
                   disabled={!modelName.trim()}
-                  className="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                  className="min-h-[44px] shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 sm:min-h-[34px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
                   Save
                 </button>
@@ -355,7 +416,7 @@ export default function ApiKeyBar({
               value={baseUrl}
               onChange={(e) => onBaseUrlChange(e.target.value)}
               placeholder={OPENROUTER_DEFAULT_BASE_URL}
-              className={`w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 ${
+              className={`min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[34px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 ${
                 showingCustom ? '' : 'sm:col-span-2'
               }`}
             />
@@ -363,24 +424,32 @@ export default function ApiKeyBar({
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="flex items-center gap-2">
-        <div className="relative min-w-0 flex-1">
+      <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+        <div className="relative min-w-0 flex-1 basis-full sm:basis-auto">
           <KeyRound className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
-            type="password"
+            type={showKey ? 'text' : 'password'}
             name="api_key"
             autoComplete="off"
             value={apiKeyInput}
             onChange={(e) => setApiKeyInput(e.target.value)}
             placeholder="Paste API Key (saved encrypted on server)"
-            className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-8 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white py-2 pl-8 pr-10 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[40px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
           />
+          <button
+            type="button"
+            onClick={() => setShowKey((prev) => !prev)}
+            aria-label={showKey ? 'Hide API key' : 'Show API key'}
+            className="absolute right-1 top-1/2 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+          >
+            {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+          </button>
         </div>
 
         <button
           type="submit"
-          disabled={isSaving || apiKeyInput.trim().length < 4}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-slate-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60"
+          disabled={isSaving || apiKeyInput.trim().length === 0}
+          className="inline-flex min-h-[44px] flex-1 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-slate-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[40px] sm:flex-none dark:bg-slate-700 dark:hover:bg-slate-600"
         >
           {isSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
           Save Key
@@ -389,8 +458,8 @@ export default function ApiKeyBar({
         <button
           type="button"
           onClick={handleTestClick}
-          disabled={isTesting || (!savedSetting && apiKeyInput.trim().length < 4)}
-          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+          disabled={isTesting || (!savedSetting && apiKeyInput.trim().length === 0)}
+          className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[40px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
         >
           {isTesting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
           Test

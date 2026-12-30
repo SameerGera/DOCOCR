@@ -19,7 +19,7 @@ export default function PrintView({ prescription }: PrintViewProps) {
   const hasAdvice = Boolean(advice_and_followup.trim());
 
   return (
-    <article className="bg-white text-slate-900">
+    <article className="bg-white text-black print:bg-white print:text-black">
       {/* Optional Doctor / Clinic Header */}
       {hasDoctorInfo && (
         <header className="mb-5 border-b-2 border-slate-800 pb-3">
@@ -46,6 +46,9 @@ export default function PrintView({ prescription }: PrintViewProps) {
             Patient Name
           </div>
           <div className="mt-0.5 font-semibold text-slate-900">{patient.name || '—'}</div>
+          {patient.phone && patient.phone.trim() && (
+            <div className="mt-0.5 text-xs text-slate-700">Phone: {patient.phone.trim()}</div>
+          )}
         </div>
         <div className="col-span-3">
           <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">

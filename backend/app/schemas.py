@@ -51,6 +51,13 @@ def _normalize_med_name(value: Any) -> str:
     return cleaned or "[ILLEGIBLE]"
 
 
+def _blank_to_none(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    return cleaned or None
+
+
 ConfidenceLevel = Annotated[
     Literal["high", "medium", "low"],
     BeforeValidator(_normalize_confidence),
@@ -64,6 +71,7 @@ class DoctorInfo(BaseModel):
 
 
 class PatientInfo(BaseModel):
+    phone: Annotated[Optional[str], BeforeValidator(_blank_to_none)] = None
     name: Optional[str] = None
     age_sex: Optional[str] = None
     date: Optional[str] = None
@@ -102,12 +110,17 @@ class PrescriptionExtractionResponse(BaseModel):
         default_factory=ClinicalInfo
     )
     medications: Annotated[list[MedicationItem], BeforeValidator(_none_to_empty_list)] = Field(
-        default_factory=list
+        default_factory=list,
+        max_length=60,
     )
     investigations_ordered: Annotated[list[str], BeforeValidator(_none_to_empty_list)] = Field(
-        default_factory=list
+        default_factory=list,
+        max_length=50,
     )
-    advice_and_followup: Annotated[str, BeforeValidator(_none_to_empty_str)] = ""
+    advice_and_followup: Annotated[str, BeforeValidator(_none_to_empty_str)] = Field(
+        default="",
+        max_length=10_000,
+    )
     unclear_or_missed_notes: Annotated[list[str], BeforeValidator(_none_to_empty_list)] = Field(
         default_factory=list
     )
@@ -121,6 +134,7 @@ class PrescriptionRecord(PrescriptionExtractionResponse):
 
 class PrescriptionSummary(BaseModel):
     id: int
+    patient_phone: Optional[str] = None
     patient_name: Optional[str] = None
     visit_date: Optional[str] = None
     diagnosis: str = ""
@@ -132,10 +146,11 @@ class PrescriptionSummary(BaseModel):
 
 class SaveApiKeyRequest(BaseModel):
     provider: ProviderType
-    api_key: str = Field(..., min_length=4)
+    api_key: str = Field(..., min_length=1)
     model_name: Optional[str] = None
     base_url: Optional[str] = None
     set_active: bool = True
+    verify: bool = True
 
 
 class MaskedProviderSetting(BaseModel):
@@ -145,6 +160,10 @@ class MaskedProviderSetting(BaseModel):
     masked_key: str
     is_active: bool
     updated_at: str
+
+
+class SaveApiKeyResponse(MaskedProviderSetting):
+    models: list[ModelInfo] = Field(default_factory=list)
 
 
 class SettingsListResponse(BaseModel):
@@ -192,6 +211,7 @@ class UpdateModelRequest(BaseModel):
 
 class PatientHistoryGroup(BaseModel):
     patient_key: str
+    phone: Optional[str] = None
     patient_name: str
     age_sex: Optional[str] = None
     visit_count: int
@@ -203,6 +223,7 @@ class PatientHistoryGroup(BaseModel):
 
 class PatientVisitsResponse(BaseModel):
     patient_key: str
+    phone: Optional[str] = None
     patient_name: str
     age_sex: Optional[str] = None
     visit_count: int

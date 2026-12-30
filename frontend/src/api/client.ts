@@ -1,8 +1,10 @@
 import type {
+  DeleteApiKeyResponse,
   DeletePrescriptionResponse,
   ExtractMeta,
   ExtractOptions,
   ExtractResult,
+  HealthResponse,
   ListModelsRequest,
   ListModelsResponse,
   MaskedProviderSetting,
@@ -11,28 +13,89 @@ import type {
   PrescriptionExtractionResponse,
   PrescriptionRecord,
   PrescriptionSummary,
+  ProviderType,
   SaveApiKeyRequest,
+  SaveApiKeyResponse,
   SettingsListResponse,
   TestApiKeyRequest,
   TestApiKeyResponse,
   UpdateModelRequest,
 } from '../types/prescription';
 
-export class ApiError extends Error {
-  public readonly status: number;
+const PIN_SESSION_KEY = 'dococr_clinic_pin';
 
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = 'ApiError';
-    this.status = status;
+let onPinRequiredHandler: (() => void) | null = null;
+
+export function setOnPinRequired(handler: (() => void) | null): void {
+  onPinRequiredHandler = handler;
+}
+
+export function getStoredAppPin(): string {
+  try {
+    return sessionStorage.getItem(PIN_SESSION_KEY) ?? '';
+  } catch {
+    return '';
   }
 }
 
-function extractDetailMessage(body: unknown, fallback: string): string {
+export function setStoredAppPin(pin: string): void {
+  try {
+    const cleaned = pin.trim();
+    if (cleaned) {
+      sessionStorage.setItem(PIN_SESSION_KEY, cleaned);
+    } else {
+      sessionStorage.removeItem(PIN_SESSION_KEY);
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+export function clearStoredAppPin(): void {
+  try {
+    sessionStorage.removeItem(PIN_SESSION_KEY);
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+function withPinHeader(headers?: HeadersInit): Headers {
+  const merged = new Headers(headers);
+  const pin = getStoredAppPin();
+  if (pin) {
+    merged.set('X-App-Pin', pin);
+  }
+  return merged;
+}
+
+export class ApiError extends Error {
+  public readonly status: number;
+  public readonly code?: string;
+
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function extractDetailAndCode(
+  body: unknown,
+  fallback: string
+): { message: string; code?: string } {
+  let code: string | undefined;
+  if (typeof body === 'object' && body !== null && 'code' in body) {
+    const rawCode = (body as { code: unknown }).code;
+    if (typeof rawCode === 'string' && rawCode.trim()) {
+      code = rawCode.trim();
+    }
+  }
+
   if (typeof body === 'object' && body !== null && 'detail' in body) {
     const detail = (body as { detail: unknown }).detail;
     if (typeof detail === 'string' && detail.trim().length > 0) {
-      return detail.trim();
+      return { message: detail.trim(), code };
     }
     if (Array.isArray(detail)) {
       const messages = detail
@@ -45,17 +108,20 @@ function extractDetailMessage(body: unknown, fallback: string): string {
         })
         .filter((msg) => msg.length > 0);
       if (messages.length > 0) {
-        return messages.join('; ');
+        return { message: messages.join('; '), code };
       }
     }
   }
-  return fallback;
+  return { message: fallback, code };
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(url, init);
+    response = await fetch(url, {
+      ...init,
+      headers: withPinHeader(init?.headers),
+    });
   } catch {
     throw new ApiError(0, 'Network error: unable to reach backend server.');
   }
@@ -81,21 +147,35 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     const fallback = `Request failed with status ${response.status}`;
-    throw new ApiError(response.status, extractDetailMessage(parsedBody, fallback));
+    const { message, code } = extractDetailAndCode(parsedBody, fallback);
+    if (response.status === 401 && code === 'PIN_REQUIRED' && onPinRequiredHandler) {
+      onPinRequiredHandler();
+    }
+    throw new ApiError(response.status, message, code);
   }
 
   return parsedBody as T;
+}
+
+export function getHealth(): Promise<HealthResponse> {
+  return requestJson<HealthResponse>('/api/v1/health');
 }
 
 export function getApiKeySettings(): Promise<SettingsListResponse> {
   return requestJson<SettingsListResponse>('/api/v1/settings/api-key');
 }
 
-export function saveApiKey(payload: SaveApiKeyRequest): Promise<MaskedProviderSetting> {
-  return requestJson<MaskedProviderSetting>('/api/v1/settings/api-key', {
+export function saveApiKey(payload: SaveApiKeyRequest): Promise<SaveApiKeyResponse> {
+  return requestJson<SaveApiKeyResponse>('/api/v1/settings/api-key', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+  });
+}
+
+export function deleteApiKey(provider: ProviderType): Promise<DeleteApiKeyResponse> {
+  return requestJson<DeleteApiKeyResponse>(`/api/v1/settings/api-key/${provider}`, {
+    method: 'DELETE',
   });
 }
 
@@ -149,6 +229,7 @@ export async function extractPrescription(
   try {
     response = await fetch('/api/v1/prescriptions/extract', {
       method: 'POST',
+      headers: withPinHeader(),
       body: formData,
       signal: controller.signal,
     });
@@ -190,7 +271,11 @@ export async function extractPrescription(
     } else if (response.status === 504) {
       fallback = 'LLM provider timed out (504). Try Fast mode or a faster Flash model.';
     }
-    throw new ApiError(response.status, extractDetailMessage(parsedBody, fallback));
+    const { message, code } = extractDetailAndCode(parsedBody, fallback);
+    if (response.status === 401 && code === 'PIN_REQUIRED' && onPinRequiredHandler) {
+      onPinRequiredHandler();
+    }
+    throw new ApiError(response.status, message, code);
   }
 
   const parseOptionalInt = (headerValue: string | null): number | undefined => {
@@ -262,4 +347,20 @@ export function listPatients(q?: string): Promise<PatientHistoryGroup[]> {
 export function getPatientVisits(patientKey: string): Promise<PatientVisitsResponse> {
   const params = new URLSearchParams({ patient_key: patientKey });
   return requestJson<PatientVisitsResponse>(`/api/v1/patients/visits?${params.toString()}`);
+}
+
+export async function lookupPatientByPhone(
+  phone: string
+): Promise<PatientVisitsResponse | null> {
+  const params = new URLSearchParams({ phone });
+  try {
+    return await requestJson<PatientVisitsResponse>(
+      `/api/v1/patients/visits?${params.toString()}`
+    );
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      return null;
+    }
+    throw err;
+  }
 }
