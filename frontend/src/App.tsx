@@ -33,7 +33,7 @@ import {
   testApiKey,
   updatePrescription,
 } from './api/client';
-import ApiKeyBar, { MODEL_PRESETS, OPENROUTER_DEFAULT_BASE_URL } from './components/ApiKeyBar';
+import ApiKeyBar, { OPENROUTER_DEFAULT_BASE_URL } from './components/ApiKeyBar';
 import HistoryDrawer from './components/HistoryDrawer';
 import MedicationList from './components/MedicationList';
 import PrintView from './components/PrintView';
@@ -80,16 +80,13 @@ function formatApiErrorMessage(err: unknown): string {
   return 'An unexpected error occurred.';
 }
 
-function defaultModelFor(provider: ProviderType): string {
-  return MODEL_PRESETS[provider][0].value;
-}
-
 export default function App() {
   // Provider & encrypted key vault metadata (keys are never stored in browser storage)
   const [provider, setProvider] = useState<ProviderType>('gemini');
-  const [modelName, setModelName] = useState<string>(defaultModelFor('gemini'));
+  const [modelName, setModelName] = useState<string>('');
   const [baseUrl, setBaseUrl] = useState<string>(OPENROUTER_DEFAULT_BASE_URL);
   const [savedProviders, setSavedProviders] = useState<MaskedProviderSetting[]>([]);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [isSavingKey, setIsSavingKey] = useState(false);
   const [isTestingKey, setIsTestingKey] = useState(false);
 
@@ -177,12 +174,16 @@ export default function App() {
               setBaseUrl(match.base_url || OPENROUTER_DEFAULT_BASE_URL);
             }
           } else {
-            setModelName(defaultModelFor(chosenProvider));
+            setModelName('');
           }
         }
       } catch (err) {
         if (active) {
           showToast('error', formatApiErrorMessage(err));
+        }
+      } finally {
+        if (active) {
+          setSettingsLoaded(true);
         }
       }
     };
@@ -220,13 +221,23 @@ export default function App() {
   const handleProviderChange = (nextProvider: ProviderType) => {
     setProvider(nextProvider);
     const match = savedProviders.find((entry) => entry.provider === nextProvider);
-    setModelName(match?.model_name || defaultModelFor(nextProvider));
+    setModelName(match?.model_name || '');
     if (nextProvider === 'openrouter') {
       setBaseUrl(match?.base_url || OPENROUTER_DEFAULT_BASE_URL);
     }
   };
 
-  const handleSaveKey = async (apiKey: string): Promise<boolean> => {
+  const handleSavedSettingUpdate = useCallback((updated: MaskedProviderSetting) => {
+    setSavedProviders((prev) => {
+      const filtered = prev.filter((item) => item.provider !== updated.provider);
+      const normalizedPrev = updated.is_active
+        ? filtered.map((item) => ({ ...item, is_active: false }))
+        : filtered;
+      return [...normalizedPrev, updated];
+    });
+  }, []);
+
+  const handleSaveKey = async (apiKey: string): Promise<MaskedProviderSetting | null> => {
     setIsSavingKey(true);
     try {
       const saved = await saveApiKey({
@@ -236,22 +247,16 @@ export default function App() {
         base_url: provider === 'openrouter' ? baseUrl.trim() || OPENROUTER_DEFAULT_BASE_URL : undefined,
         set_active: true,
       });
-      setSavedProviders((prev) => {
-        const filtered = prev.filter((item) => item.provider !== saved.provider);
-        return [
-          ...filtered.map((item) => ({ ...item, is_active: false })),
-          saved,
-        ];
-      });
+      handleSavedSettingUpdate(saved);
       setModelName(saved.model_name);
       if (saved.provider === 'openrouter') {
         setBaseUrl(saved.base_url || OPENROUTER_DEFAULT_BASE_URL);
       }
-      showToast('success', `Saved API key for ${saved.provider} (${saved.masked_key}).`);
-      return true;
+      showToast('success', `Saved API key for ${saved.provider} (${saved.masked_key}) using ${saved.model_name}.`);
+      return saved;
     } catch (err) {
       showToast('error', formatApiErrorMessage(err));
-      return false;
+      return null;
     } finally {
       setIsSavingKey(false);
     }
@@ -575,6 +580,7 @@ export default function App() {
               modelName={modelName}
               baseUrl={baseUrl}
               savedSetting={savedSettingForProvider}
+              settingsLoaded={settingsLoaded}
               isSaving={isSavingKey}
               isTesting={isTestingKey}
               onProviderChange={handleProviderChange}
@@ -582,6 +588,8 @@ export default function App() {
               onBaseUrlChange={setBaseUrl}
               onSaveKey={handleSaveKey}
               onTestKey={handleTestKey}
+              onSavedSettingUpdate={handleSavedSettingUpdate}
+              onNotifyError={(msg) => showToast('error', msg)}
             />
 
             {/* Section 2 — Primary Action Row */}

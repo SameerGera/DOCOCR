@@ -242,3 +242,132 @@ async def test_upstream_error_mapping_and_secret_redaction(
 
     assert exc_info.value.status_code == upstream_status
     assert secret_key not in exc_info.value.detail
+
+
+@pytest.mark.asyncio
+async def test_list_gemini_models_strips_prefix_and_filters_utility_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.llm_router import list_provider_models, pick_recommended_model
+
+    captured: dict[str, Any] = {}
+    secret_key = "AIzaSyGeminiModelsTestKey123"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["headers"] = dict(request.headers)
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {
+                        "name": "models/text-embedding-004",
+                        "displayName": "Text Embedding 004",
+                        "supportedGenerationMethods": ["embedContent"],
+                    },
+                    {
+                        "name": "models/imagen-3.0-generate-002",
+                        "displayName": "Imagen 3",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-2.5-pro",
+                        "displayName": "Gemini 2.5 Pro",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-2.5-flash-lite",
+                        "displayName": "Gemini 2.5 Flash-Lite",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                    {
+                        "name": "models/gemini-2.5-flash",
+                        "displayName": "Gemini 2.5 Flash",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                ]
+            },
+        )
+
+    _install_mock_httpx(monkeypatch, handler)
+    models = await list_provider_models("gemini", secret_key)
+
+    assert "key=" not in captured["url"]
+    assert captured["headers"].get("x-goog-api-key") == secret_key
+    ids = [m["id"] for m in models]
+    assert "text-embedding-004" not in ids
+    assert "imagen-3.0-generate-002" not in ids
+    assert ids[:2] == ["gemini-2.5-flash", "gemini-2.5-pro"]
+    assert models[0]["display_name"] == "Gemini 2.5 Flash"
+    assert pick_recommended_model("gemini", models) == "gemini-2.5-flash"
+
+
+@pytest.mark.asyncio
+async def test_list_openrouter_models_filters_to_image_modality(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.llm_router import list_provider_models
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "meta-llama/text-only",
+                        "name": "Text Only Model",
+                        "architecture": {"input_modalities": ["text"]},
+                    },
+                    {
+                        "id": "google/gemini-2.5-flash",
+                        "name": "Google: Gemini 2.5 Flash",
+                        "architecture": {"input_modalities": ["text", "image"]},
+                    },
+                    {
+                        "id": "openai/gpt-4o",
+                        "name": "OpenAI: GPT-4o",
+                        "architecture": {"input_modalities": ["text", "image"]},
+                    },
+                ]
+            },
+        )
+
+    _install_mock_httpx(monkeypatch, handler)
+    models = await list_provider_models("openrouter", "")
+    assert [m["id"] for m in models] == ["google/gemini-2.5-flash", "openai/gpt-4o"]
+    assert models[0]["display_name"] == "Google: Gemini 2.5 Flash"
+
+
+@pytest.mark.asyncio
+async def test_list_anthropic_models_sorted_newest_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.llm_router import list_provider_models
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("anthropic-version") == "2023-06-01"
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "claude-3-5-sonnet-20241022",
+                        "display_name": "Claude 3.5 Sonnet",
+                        "created_at": "2024-10-22T00:00:00Z",
+                    },
+                    {
+                        "id": "claude-sonnet-4-5-20250929",
+                        "display_name": "Claude Sonnet 4.5",
+                        "created_at": "2025-09-29T00:00:00Z",
+                    },
+                ]
+            },
+        )
+
+    _install_mock_httpx(monkeypatch, handler)
+    models = await list_provider_models("anthropic", "sk-ant-test")
+    assert [m["id"] for m in models] == [
+        "claude-sonnet-4-5-20250929",
+        "claude-3-5-sonnet-20241022",
+    ]
+    assert models[0]["display_name"] == "Claude Sonnet 4.5"

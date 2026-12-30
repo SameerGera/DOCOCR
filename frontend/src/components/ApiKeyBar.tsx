@@ -1,14 +1,10 @@
-import { useState, type FormEvent } from 'react';
-import { CheckCircle2, KeyRound, Loader2 } from 'lucide-react';
-import type { MaskedProviderSetting, ProviderType } from '../types/prescription';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { CheckCircle2, KeyRound, Loader2, RefreshCw } from 'lucide-react';
+import { ApiError, fetchProviderModels, updateSavedModel } from '../api/client';
+import type { MaskedProviderSetting, ModelInfo, ProviderType } from '../types/prescription';
 
 export const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
 const CUSTOM_MODEL_VALUE = '__custom__';
-
-interface ModelPreset {
-  value: string;
-  label: string;
-}
 
 export const PROVIDER_OPTIONS: { value: ProviderType; label: string }[] = [
   { value: 'gemini', label: 'Gemini' },
@@ -17,32 +13,21 @@ export const PROVIDER_OPTIONS: { value: ProviderType; label: string }[] = [
   { value: 'openrouter', label: 'OpenRouter' },
 ];
 
-export const MODEL_PRESETS: Record<ProviderType, ModelPreset[]> = {
-  gemini: [
-    { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash — Fast Default' },
-    { value: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro — Deep Read for Messy Handwriting' },
-  ],
-  openai: [{ value: 'gpt-4o', label: 'GPT-4o — Default' }],
-  anthropic: [{ value: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5 — Default' }],
-  openrouter: [{ value: 'google/gemini-2.5-flash', label: 'google/gemini-2.5-flash — Default' }],
-};
-
-export function isPresetModel(provider: ProviderType, modelName: string): boolean {
-  return MODEL_PRESETS[provider].some((preset) => preset.value === modelName);
-}
-
 interface ApiKeyBarProps {
   provider: ProviderType;
   modelName: string;
   baseUrl: string;
   savedSetting: MaskedProviderSetting | undefined;
+  settingsLoaded: boolean;
   isSaving: boolean;
   isTesting: boolean;
   onProviderChange: (provider: ProviderType) => void;
   onModelNameChange: (modelName: string) => void;
   onBaseUrlChange: (baseUrl: string) => void;
-  onSaveKey: (apiKey: string) => Promise<boolean>;
+  onSaveKey: (apiKey: string) => Promise<MaskedProviderSetting | null>;
   onTestKey: (apiKey?: string) => Promise<void>;
+  onSavedSettingUpdate: (updated: MaskedProviderSetting) => void;
+  onNotifyError: (message: string) => void;
 }
 
 export default function ApiKeyBar({
@@ -50,6 +35,7 @@ export default function ApiKeyBar({
   modelName,
   baseUrl,
   savedSetting,
+  settingsLoaded,
   isSaving,
   isTesting,
   onProviderChange,
@@ -57,15 +43,137 @@ export default function ApiKeyBar({
   onBaseUrlChange,
   onSaveKey,
   onTestKey,
+  onSavedSettingUpdate,
+  onNotifyError,
 }: ApiKeyBarProps) {
   const [apiKeyInput, setApiKeyInput] = useState('');
-  const [customMode, setCustomMode] = useState(() => !isPresetModel(provider, modelName));
+  const [customMode, setCustomMode] = useState(false);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [isLoadingModels, setIsLoadingModels] = useState(false);
+  const fetchSeqRef = useRef(0);
+  const skipNextAutoFetchRef = useRef(false);
 
-  const presets = MODEL_PRESETS[provider];
-  const showingCustom = customMode || !isPresetModel(provider, modelName);
-  const selectModelValue = showingCustom ? CUSTOM_MODEL_VALUE : modelName;
+  const persistModelIfSaved = useCallback(
+    async (targetProvider: ProviderType, nextModel: string) => {
+      const cleaned = nextModel.trim();
+      if (!savedSetting || savedSetting.provider !== targetProvider || !cleaned) {
+        return;
+      }
+      try {
+        const updated = await updateSavedModel({
+          provider: targetProvider,
+          model_name: cleaned,
+          base_url:
+            targetProvider === 'openrouter'
+              ? baseUrl.trim() || OPENROUTER_DEFAULT_BASE_URL
+              : undefined,
+          set_active: true,
+        });
+        onSavedSettingUpdate(updated);
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Failed to save selected model.';
+        onNotifyError(msg);
+      }
+    },
+    [savedSetting, baseUrl, onSavedSettingUpdate, onNotifyError]
+  );
+
+  const loadModels = useCallback(
+    async (
+      targetProvider: ProviderType,
+      options?: {
+        explicitKey?: string;
+        preferredModel?: string;
+        persistRecommended?: boolean;
+        silentOnError?: boolean;
+      }
+    ) => {
+      const seq = fetchSeqRef.current + 1;
+      fetchSeqRef.current = seq;
+      setIsLoadingModels(true);
+
+      try {
+        const response = await fetchProviderModels({
+          provider: targetProvider,
+          api_key: options?.explicitKey || undefined,
+          base_url:
+            targetProvider === 'openrouter'
+              ? baseUrl.trim() || OPENROUTER_DEFAULT_BASE_URL
+              : undefined,
+        });
+
+        if (fetchSeqRef.current !== seq) {
+          return;
+        }
+
+        setModels(response.models);
+
+        const currentModel = options?.preferredModel ?? modelName;
+        const modelExists = response.models.some((m) => m.id === currentModel);
+
+        if (!currentModel && response.recommended_model) {
+          onModelNameChange(response.recommended_model);
+          setCustomMode(false);
+          if (options?.persistRecommended) {
+            void persistModelIfSaved(targetProvider, response.recommended_model);
+          }
+        } else if (currentModel && !modelExists && response.models.length > 0 && options?.preferredModel === undefined) {
+          // Keep current saved/custom model visible without clobbering it
+          setCustomMode(false);
+        }
+      } catch (err) {
+        if (fetchSeqRef.current !== seq) {
+          return;
+        }
+        if (!options?.silentOnError) {
+          const msg =
+            err instanceof ApiError ? err.message : 'Unable to load models from provider API.';
+          onNotifyError(msg);
+        }
+      } finally {
+        if (fetchSeqRef.current === seq) {
+          setIsLoadingModels(false);
+        }
+      }
+    },
+    [baseUrl, modelName, onModelNameChange, onNotifyError, persistModelIfSaved]
+  );
+
+  const hasSavedKeyForProvider = Boolean(savedSetting && savedSetting.provider === provider);
+
+  // Auto-load live models when settings finish loading or provider switches
+  useEffect(() => {
+    if (!settingsLoaded) {
+      return;
+    }
+    if (skipNextAutoFetchRef.current) {
+      skipNextAutoFetchRef.current = false;
+      return;
+    }
+
+    const typedKey = apiKeyInput.trim();
+    const shouldFetch =
+      hasSavedKeyForProvider || provider === 'openrouter' || typedKey.length >= 4;
+
+    if (!shouldFetch) {
+      fetchSeqRef.current += 1;
+      setModels([]);
+      setIsLoadingModels(false);
+      return;
+    }
+
+    void loadModels(provider, {
+      explicitKey: typedKey.length >= 4 ? typedKey : undefined,
+      preferredModel: savedSetting?.model_name ?? modelName,
+      silentOnError: !hasSavedKeyForProvider && typedKey.length < 4,
+    });
+    // Trigger only when initial settings settle or provider / saved-key presence changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingsLoaded, provider, hasSavedKeyForProvider]);
 
   const handleProviderSelect = (nextProvider: ProviderType) => {
+    fetchSeqRef.current += 1;
+    setModels([]);
     setCustomMode(false);
     onProviderChange(nextProvider);
   };
@@ -73,13 +181,28 @@ export default function ApiKeyBar({
   const handleModelSelect = (value: string) => {
     if (value === CUSTOM_MODEL_VALUE) {
       setCustomMode(true);
-      if (isPresetModel(provider, modelName)) {
-        onModelNameChange('');
-      }
       return;
     }
     setCustomMode(false);
     onModelNameChange(value);
+    if (hasSavedKeyForProvider && value) {
+      void persistModelIfSaved(provider, value);
+    }
+  };
+
+  const handleCustomModelApply = () => {
+    const cleaned = modelName.trim();
+    if (hasSavedKeyForProvider && cleaned) {
+      void persistModelIfSaved(provider, cleaned);
+    }
+  };
+
+  const handleRefreshClick = () => {
+    const typedKey = apiKeyInput.trim();
+    void loadModels(provider, {
+      explicitKey: typedKey.length >= 4 ? typedKey : undefined,
+      preferredModel: modelName,
+    });
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -88,9 +211,17 @@ export default function ApiKeyBar({
     if (!trimmed) {
       return;
     }
-    const ok = await onSaveKey(trimmed);
-    if (ok) {
+    skipNextAutoFetchRef.current = true;
+    const saved = await onSaveKey(trimmed);
+    if (saved) {
       setApiKeyInput('');
+      setCustomMode(false);
+      void loadModels(saved.provider, {
+        preferredModel: saved.model_name,
+        persistRecommended: false,
+      });
+    } else {
+      skipNextAutoFetchRef.current = false;
     }
   };
 
@@ -98,6 +229,15 @@ export default function ApiKeyBar({
     const trimmed = apiKeyInput.trim();
     void onTestKey(trimmed.length > 0 ? trimmed : undefined);
   };
+
+  const modelInList = models.some((m) => m.id === modelName);
+  const showingCustom = customMode;
+  const selectModelValue = showingCustom
+    ? CUSTOM_MODEL_VALUE
+    : modelName
+    ? modelName
+    : '';
+  const canRefresh = hasSavedKeyForProvider || provider === 'openrouter' || apiKeyInput.trim().length >= 4;
 
   return (
     <section className="space-y-2.5">
@@ -115,19 +255,56 @@ export default function ApiKeyBar({
           ))}
         </select>
 
-        <select
-          aria-label="LLM Model"
-          value={selectModelValue}
-          onChange={(e) => handleModelSelect(e.target.value)}
-          className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-        >
-          {presets.map((preset) => (
-            <option key={preset.value} value={preset.value}>
-              {preset.label}
-            </option>
-          ))}
-          <option value={CUSTOM_MODEL_VALUE}>Custom...</option>
-        </select>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <select
+            aria-label="LLM Model"
+            disabled={isLoadingModels}
+            value={isLoadingModels ? '' : selectModelValue}
+            onChange={(e) => handleModelSelect(e.target.value)}
+            className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-50 disabled:text-slate-500"
+          >
+            {isLoadingModels ? (
+              <option value="">Loading models from API...</option>
+            ) : (
+              <>
+                {models.length === 0 && !modelName && (
+                  <option value="" disabled>
+                    Save API key to load live models
+                  </option>
+                )}
+                {modelName && !modelInList && !showingCustom && (
+                  <option value={modelName} title={modelName}>
+                    {modelName}
+                    {models.length > 0 ? ' (saved)' : ''}
+                  </option>
+                )}
+                {models.map((m) => {
+                  const label =
+                    m.display_name && m.display_name !== m.id
+                      ? `${m.display_name} (${m.id})`
+                      : m.id;
+                  return (
+                    <option key={m.id} value={m.id} title={m.id}>
+                      {label}
+                    </option>
+                  );
+                })}
+                <option value={CUSTOM_MODEL_VALUE}>Custom model ID...</option>
+              </>
+            )}
+          </select>
+
+          <button
+            type="button"
+            onClick={handleRefreshClick}
+            disabled={isLoadingModels || !canRefresh}
+            title="Refresh live models from provider API"
+            aria-label="Refresh Models"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isLoadingModels ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
 
         {savedSetting && (
           <span
@@ -143,14 +320,33 @@ export default function ApiKeyBar({
       {(showingCustom || provider === 'openrouter') && (
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {showingCustom && (
-            <input
-              type="text"
-              aria-label="Custom Model Slug"
-              value={modelName}
-              onChange={(e) => onModelNameChange(e.target.value)}
-              placeholder="Custom model slug (e.g. gpt-4.1)"
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
+            <div className={`flex gap-1.5 ${provider === 'openrouter' ? '' : 'sm:col-span-2'}`}>
+              <input
+                type="text"
+                aria-label="Custom Model Slug"
+                value={modelName}
+                onChange={(e) => onModelNameChange(e.target.value)}
+                onBlur={handleCustomModelApply}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleCustomModelApply();
+                  }
+                }}
+                placeholder="Enter exact API model ID"
+                className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              {hasSavedKeyForProvider && (
+                <button
+                  type="button"
+                  onClick={handleCustomModelApply}
+                  disabled={!modelName.trim()}
+                  className="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Save
+                </button>
+              )}
+            </div>
           )}
           {provider === 'openrouter' && (
             <input

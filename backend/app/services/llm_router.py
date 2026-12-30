@@ -25,6 +25,41 @@ OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
 ANTHROPIC_VERSION = "2023-06-01"
 
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
+_VERSION_RE = re.compile(r"(\d+)(?:\.(\d+))?")
+_SNAPSHOT_RE = re.compile(r"-\d{3}$")
+
+_GEMINI_EXCLUDED_SUBSTRINGS = (
+    "embedding",
+    "aqa",
+    "imagen",
+    "veo",
+    "tts",
+    "lyria",
+    "bison",
+    "gecko",
+    "gemma-2b",
+    "learnlm",
+    "native-audio",
+    "robotics",
+    "computer-use",
+)
+
+_OPENAI_EXCLUDED_SUBSTRINGS = (
+    "embedding",
+    "whisper",
+    "tts",
+    "dall-e",
+    "moderation",
+    "babbage",
+    "davinci",
+    "realtime",
+    "transcribe",
+    "audio",
+    "sora",
+    "search",
+    "codex",
+    "image-",
+)
 
 
 class LLMProviderError(Exception):
@@ -342,3 +377,186 @@ async def test_api_key(
         json_mode=False,
     )
     return resolved_model
+
+
+def _gemini_sort_key(model_id: str) -> tuple[int, int, int, int, int, tuple[int, int], str]:
+    lower = model_id.lower()
+    is_gemini = 0 if lower.startswith("gemini") else 1
+    is_snapshot = 1 if _SNAPSHOT_RE.search(lower) else 0
+    is_exp = 1 if "-exp" in lower else 0
+    is_lite = 1 if "-lite" in lower else 0
+    is_flash_or_pro = 0 if ("flash" in lower or "pro" in lower) else 1
+    ver_match = _VERSION_RE.search(lower)
+    if ver_match:
+        major = int(ver_match.group(1))
+        minor = int(ver_match.group(2) or 0)
+        neg_version = (-major, -minor)
+    else:
+        neg_version = (0, 0)
+    return (is_gemini, is_snapshot, is_exp, is_lite, is_flash_or_pro, neg_version, lower)
+
+
+def _dedupe_models(models: list[dict[str, str]]) -> list[dict[str, str]]:
+    seen: set[str] = set()
+    unique: list[dict[str, str]] = []
+    for item in models:
+        model_id = item["id"]
+        if model_id in seen:
+            continue
+        seen.add(model_id)
+        unique.append(item)
+    return unique
+
+
+async def list_provider_models(
+    provider: str,
+    api_key: str,
+    base_url: Optional[str] = None,
+) -> list[dict[str, str]]:
+    """Fetch live vision/chat-capable models available to the given provider credentials."""
+    normalized = provider.strip().lower()
+    cleaned_key = (api_key or "").strip()
+
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            if normalized == "gemini":
+                url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200"
+                headers = {"x-goog-api-key": cleaned_key}
+                response = await client.get(url, headers=headers)
+                _raise_for_status(response, cleaned_key)
+                payload = response.json()
+                raw_models = payload.get("models") if isinstance(payload, dict) else []
+                filtered: list[dict[str, str]] = []
+                for entry in raw_models if isinstance(raw_models, list) else []:
+                    if not isinstance(entry, dict):
+                        continue
+                    methods = entry.get("supportedGenerationMethods") or []
+                    if "generateContent" not in methods:
+                        continue
+                    raw_name = str(entry.get("name") or "").strip()
+                    model_id = raw_name[len("models/") :] if raw_name.startswith("models/") else raw_name
+                    if not model_id:
+                        continue
+                    lower_id = model_id.lower()
+                    if any(token in lower_id for token in _GEMINI_EXCLUDED_SUBSTRINGS):
+                        continue
+                    display_name = str(entry.get("displayName") or "").strip() or model_id
+                    filtered.append({"id": model_id, "display_name": display_name})
+                filtered.sort(key=lambda item: _gemini_sort_key(item["id"]))
+                return _dedupe_models(filtered)
+
+            if normalized == "openai":
+                url = f"{OPENAI_DEFAULT_BASE_URL}/models"
+                headers = {"Authorization": f"Bearer {cleaned_key}"}
+                response = await client.get(url, headers=headers)
+                _raise_for_status(response, cleaned_key)
+                payload = response.json()
+                raw_models = payload.get("data") if isinstance(payload, dict) else []
+                entries: list[tuple[int, str]] = []
+                for entry in raw_models if isinstance(raw_models, list) else []:
+                    if not isinstance(entry, dict):
+                        continue
+                    model_id = str(entry.get("id") or "").strip()
+                    if not model_id:
+                        continue
+                    lower_id = model_id.lower()
+                    if any(token in lower_id for token in _OPENAI_EXCLUDED_SUBSTRINGS):
+                        continue
+                    created = int(entry.get("created") or 0)
+                    entries.append((created, model_id))
+                entries.sort(key=lambda item: (-item[0], item[1]))
+                return _dedupe_models(
+                    [{"id": model_id, "display_name": model_id} for _, model_id in entries]
+                )
+
+            if normalized == "anthropic":
+                url = "https://api.anthropic.com/v1/models?limit=100"
+                headers = {
+                    "x-api-key": cleaned_key,
+                    "anthropic-version": ANTHROPIC_VERSION,
+                }
+                response = await client.get(url, headers=headers)
+                _raise_for_status(response, cleaned_key)
+                payload = response.json()
+                raw_models = payload.get("data") if isinstance(payload, dict) else []
+                anthropic_entries: list[tuple[str, str, str]] = []
+                for entry in raw_models if isinstance(raw_models, list) else []:
+                    if not isinstance(entry, dict):
+                        continue
+                    model_id = str(entry.get("id") or "").strip()
+                    if not model_id:
+                        continue
+                    created_at = str(entry.get("created_at") or "")
+                    display_name = str(entry.get("display_name") or "").strip() or model_id
+                    anthropic_entries.append((created_at, model_id, display_name))
+                anthropic_entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+                return _dedupe_models(
+                    [
+                        {"id": model_id, "display_name": display_name}
+                        for _, model_id, display_name in anthropic_entries
+                    ]
+                )
+
+            if normalized == "openrouter":
+                resolved_base = (base_url or "").strip().rstrip("/") or OPENROUTER_DEFAULT_BASE_URL
+                url = f"{resolved_base}/models"
+                headers = {"Authorization": f"Bearer {cleaned_key}"} if cleaned_key else {}
+                response = await client.get(url, headers=headers)
+                _raise_for_status(response, cleaned_key)
+                payload = response.json()
+                raw_models = payload.get("data") if isinstance(payload, dict) else []
+                model_dicts = [m for m in (raw_models if isinstance(raw_models, list) else []) if isinstance(m, dict)]
+                has_architecture = any(isinstance(m.get("architecture"), dict) for m in model_dicts)
+                or_filtered: list[dict[str, str]] = []
+                for entry in model_dicts:
+                    model_id = str(entry.get("id") or "").strip()
+                    if not model_id:
+                        continue
+                    if has_architecture:
+                        arch = entry.get("architecture")
+                        modalities = arch.get("input_modalities") if isinstance(arch, dict) else []
+                        if not isinstance(modalities, list) or "image" not in modalities:
+                            continue
+                    else:
+                        lower_id = model_id.lower()
+                        if any(token in lower_id for token in _OPENAI_EXCLUDED_SUBSTRINGS):
+                            continue
+                    display_name = str(entry.get("name") or "").strip() or model_id
+                    or_filtered.append({"id": model_id, "display_name": display_name})
+                return _dedupe_models(or_filtered)
+
+            raise LLMProviderError(400, f"Unsupported provider '{provider}'", secret=cleaned_key)
+    except LLMProviderError:
+        raise
+    except httpx.HTTPError as exc:
+        raise LLMProviderError(
+            502,
+            "Upstream LLM provider error or timeout while listing models",
+            secret=cleaned_key,
+        ) from exc
+    except ValueError as exc:
+        raise LLMProviderError(
+            502,
+            f"Invalid JSON envelope while listing models: {exc}",
+            secret=cleaned_key,
+        ) from exc
+
+
+def pick_recommended_model(
+    provider: str,
+    models: list[dict[str, str]],
+) -> Optional[str]:
+    """Pick the best sensible vision-capable default model from a live provider list."""
+    if not models:
+        return None
+    normalized = provider.strip().lower()
+    if normalized == "gemini":
+        for item in models:
+            lower_id = item["id"].lower()
+            if "flash" in lower_id and "-lite" not in lower_id and "-exp" not in lower_id:
+                return item["id"]
+        for item in models:
+            lower_id = item["id"].lower()
+            if "gemini" in lower_id and "-lite" not in lower_id:
+                return item["id"]
+    return models[0]["id"]

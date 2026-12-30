@@ -99,6 +99,30 @@ export interface TestApiKeyResponse {
   message: string;
 }
 
+export interface ModelInfo {
+  id: string;
+  display_name: string;
+}
+
+export interface ListModelsRequest {
+  provider: ProviderType;
+  api_key?: string | null;
+  base_url?: string | null;
+}
+
+export interface ListModelsResponse {
+  provider: ProviderType;
+  models: ModelInfo[];
+  recommended_model: string | null;
+}
+
+export interface UpdateModelRequest {
+  provider: ProviderType;
+  model_name: string;
+  base_url?: string | null;
+  set_active?: boolean;
+}
+
 export interface DeletePrescriptionResponse {
   deleted: boolean;
   id: number;

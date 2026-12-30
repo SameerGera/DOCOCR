@@ -324,6 +324,66 @@ async def list_provider_settings() -> list[dict[str, Any]]:
     return [_row_to_provider_dict(row) for row in rows]
 
 
+async def update_provider_model(
+    provider: str,
+    model_name: str,
+    base_url: Optional[str] = None,
+    set_active: bool = True,
+) -> Optional[dict[str, Any]]:
+    """Update the selected model (and optional base_url/active flag) on a saved provider row."""
+    await ensure_db_initialized()
+    existing = await get_provider_setting(provider)
+    if existing is None:
+        return None
+
+    now = _utc_now()
+    resolved_base_url = base_url if base_url is not None else existing["base_url"]
+    is_active_val = 1 if set_active else (1 if existing["is_active"] else 0)
+
+    update_sql = """
+        UPDATE provider_settings SET
+            model_name = ?,
+            base_url = ?,
+            is_active = ?,
+            updated_at = ?
+        WHERE provider = ?
+    """
+    select_sql = """
+        SELECT provider, encrypted_api_key, model_name, base_url, is_active, updated_at
+        FROM provider_settings
+        WHERE provider = ?
+    """
+
+    if is_turso_enabled():
+        statements: list[tuple[str, list[Any]]] = []
+        if set_active:
+            statements.append(("UPDATE provider_settings SET is_active = 0", []))
+        statements.append(
+            (update_sql, [model_name, resolved_base_url, is_active_val, now, provider])
+        )
+        statements.append((select_sql, [provider]))
+        results = await _turso_pipeline(statements)
+        rows = results[-1]["rows"]
+        if not rows:
+            return None
+        return _row_to_provider_dict(rows[0])
+
+    async with _open_db() as conn:
+        if set_active:
+            await conn.execute("UPDATE provider_settings SET is_active = 0")
+        await conn.execute(
+            update_sql,
+            (model_name, resolved_base_url, is_active_val, now, provider),
+        )
+        await conn.commit()
+        cursor = await conn.execute(select_sql, (provider,))
+        row = await cursor.fetchone()
+
+    if row is None:
+        return None
+    return _row_to_provider_dict(row)
+
+
 async def get_provider_setting(provider: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Fetch a specific provider setting, or the active/most recently updated one."""
     await ensure_db_initialized()

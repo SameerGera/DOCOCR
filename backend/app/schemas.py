@@ -105,3 +105,27 @@ class TestApiKeyResponse(BaseModel):
     provider: ProviderType
     model_name: str
     message: str
+
+
+class ModelInfo(BaseModel):
+    id: str
+    display_name: str
+
+
+class ListModelsRequest(BaseModel):
+    provider: ProviderType
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+
+
+class ListModelsResponse(BaseModel):
+    provider: ProviderType
+    models: list[ModelInfo]
+    recommended_model: Optional[str] = None
+
+
+class UpdateModelRequest(BaseModel):
+    provider: ProviderType
+    model_name: str = Field(..., min_length=1)
+    base_url: Optional[str] = None
+    set_active: bool = True

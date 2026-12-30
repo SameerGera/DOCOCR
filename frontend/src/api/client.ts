@@ -1,6 +1,8 @@
 import type {
   DeletePrescriptionResponse,
   ExtractOptions,
+  ListModelsRequest,
+  ListModelsResponse,
   MaskedProviderSetting,
   PrescriptionExtractionResponse,
   PrescriptionRecord,
@@ -9,6 +11,7 @@ import type {
   SettingsListResponse,
   TestApiKeyRequest,
   TestApiKeyResponse,
+  UpdateModelRequest,
 } from '../types/prescription';
 
 export class ApiError extends Error {
@@ -95,6 +98,22 @@ export function saveApiKey(payload: SaveApiKeyRequest): Promise<MaskedProviderSe
 export function testApiKey(payload: TestApiKeyRequest): Promise<TestApiKeyResponse> {
   return requestJson<TestApiKeyResponse>('/api/v1/settings/test-key', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchProviderModels(payload: ListModelsRequest): Promise<ListModelsResponse> {
+  return requestJson<ListModelsResponse>('/api/v1/settings/models', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateSavedModel(payload: UpdateModelRequest): Promise<MaskedProviderSetting> {
+  return requestJson<MaskedProviderSetting>('/api/v1/settings/model', {
+    method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });

@@ -199,3 +199,78 @@ def test_extract_maps_llm_provider_errors(
     )
     assert res.status_code == status_code
     assert res.json() == {"detail": detail}
+
+
+def test_list_models_endpoint_uses_saved_key_and_400_when_missing(
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No saved key for Gemini -> 400
+    missing_res = api_client.post("/api/v1/settings/models", json={"provider": "gemini"})
+    assert missing_res.status_code == 400
+    assert missing_res.json()["detail"] == "Save or paste an API key first to load models"
+
+    captured: dict[str, Any] = {}
+
+    async def fake_list_models(provider: str, api_key: str, base_url: str | None = None):
+        captured["provider"] = provider
+        captured["api_key"] = api_key
+        captured["base_url"] = base_url
+        return [
+            {"id": "gemini-live-flash", "display_name": "Gemini Live Flash"},
+            {"id": "gemini-live-pro", "display_name": "Gemini Live Pro"},
+        ]
+
+    monkeypatch.setattr("app.routers.settings.list_provider_models", fake_list_models)
+
+    raw_key = "AIzaSyLiveDiscoverySecretKey1111"
+    save_res = api_client.post(
+        "/api/v1/settings/api-key",
+        json={"provider": "gemini", "api_key": raw_key, "set_active": True},
+    )
+    assert save_res.status_code == 200
+    assert save_res.json()["model_name"] == "gemini-live-flash"
+
+    list_res = api_client.post("/api/v1/settings/models", json={"provider": "gemini"})
+    assert list_res.status_code == 200
+    body = list_res.json()
+    assert raw_key not in list_res.text
+    assert captured["api_key"] == raw_key
+    assert body["recommended_model"] == "gemini-live-flash"
+    assert body["models"] == [
+        {"id": "gemini-live-flash", "display_name": "Gemini Live Flash"},
+        {"id": "gemini-live-pro", "display_name": "Gemini Live Pro"},
+    ]
+
+
+def test_patch_model_persists_selected_model(
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 404 when no key is saved yet
+    missing_patch = api_client.patch(
+        "/api/v1/settings/model",
+        json={"provider": "gemini", "model_name": "gemini-live-pro"},
+    )
+    assert missing_patch.status_code == 404
+
+    async def fake_list_models(provider: str, api_key: str, base_url: str | None = None):
+        return [{"id": "gemini-live-flash", "display_name": "Gemini Live Flash"}]
+
+    monkeypatch.setattr("app.routers.settings.list_provider_models", fake_list_models)
+
+    api_client.post(
+        "/api/v1/settings/api-key",
+        json={"provider": "gemini", "api_key": "AIzaSyPatchModelTestKey2222", "set_active": True},
+    )
+
+    patch_res = api_client.patch(
+        "/api/v1/settings/model",
+        json={"provider": "gemini", "model_name": "gemini-live-pro"},
+    )
+    assert patch_res.status_code == 200
+    assert patch_res.json()["model_name"] == "gemini-live-pro"
+
+    get_res = api_client.get("/api/v1/settings/api-key")
+    assert get_res.status_code == 200
+    assert get_res.json()["providers"][0]["model_name"] == "gemini-live-pro"
