@@ -77,6 +77,77 @@ _THINKING_PARAM_TOKENS = (
     "thinkingbudget",
 )
 
+_SCHEMA_PARAM_TOKENS = (
+    "schema",
+    "responsejsonschema",
+    "responseschema",
+)
+
+_GEMINI_PRESCRIPTION_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "raw_transcription": {"type": "string"},
+        "overall_confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+        "doctor_info": {
+            "type": "object",
+            "properties": {
+                "doctor_name": {"type": "string"},
+                "clinic_name": {"type": "string"},
+                "registration_no": {"type": "string"},
+            },
+        },
+        "patient": {
+            "type": "object",
+            "properties": {
+                "phone": {"type": "string"},
+                "name": {"type": "string"},
+                "age_sex": {"type": "string"},
+                "date": {"type": "string"},
+            },
+        },
+        "clinical": {
+            "type": "object",
+            "properties": {
+                "vitals_and_complaints": {"type": "string"},
+                "diagnosis": {"type": "string"},
+            },
+        },
+        "medications": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "form": {"type": "string"},
+                    "name": {"type": "string"},
+                    "generic_composition": {"type": "string"},
+                    "strength": {"type": "string"},
+                    "dosage_pattern": {"type": "string"},
+                    "frequency": {"type": "string"},
+                    "timing": {"type": "string"},
+                    "duration": {"type": "string"},
+                    "instructions": {"type": "string"},
+                    "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+                    "needs_review": {"type": "boolean"},
+                    "uncertainty_note": {"type": "string"},
+                },
+                "required": ["name"],
+            },
+        },
+        "investigations_ordered": {"type": "array", "items": {"type": "string"}},
+        "advice_and_followup": {"type": "string"},
+        "follow_up": {
+            "type": "object",
+            "properties": {
+                "interval_days": {"type": "integer"},
+                "interval_label": {"type": "string"},
+                "follow_up_date": {"type": "string"},
+                "notes": {"type": "string"},
+            },
+        },
+        "unclear_or_missed_notes": {"type": "array", "items": {"type": "string"}},
+    },
+}
+
 
 class LLMProviderError(Exception):
     """Structured error raised when an upstream Vision LLM request or parse fails."""
@@ -137,6 +208,11 @@ def _extract_error_message(response: httpx.Response) -> str:
 def _is_thinking_param_error(message: str) -> bool:
     lower = (message or "").lower()
     return any(token in lower for token in _THINKING_PARAM_TOKENS)
+
+
+def _is_schema_param_error(message: str) -> bool:
+    lower = (message or "").lower()
+    return any(token in lower for token in _SCHEMA_PARAM_TOKENS)
 
 
 def _raise_for_status(
@@ -265,21 +341,20 @@ def _build_gemini_generation_config(
     json_mode: bool,
 ) -> dict[str, Any]:
     config: dict[str, Any] = {
-        "maxOutputTokens": 2048 if read_mode == "fast" else 4096,
+        "maxOutputTokens": 3072 if read_mode == "fast" else 6144,
     }
     if json_mode:
         config["responseMimeType"] = "application/json"
+        config["responseJsonSchema"] = _GEMINI_PRESCRIPTION_JSON_SCHEMA
 
     lower = model.lower()
     if read_mode == "fast":
-        if "gemini-3" in lower and "flash" in lower:
-            config["thinkingConfig"] = {"thinkingLevel": "minimal"}
-        elif "gemini-3" in lower:
+        if "gemini-3" in lower:
             config["thinkingConfig"] = {"thinkingLevel": "low"}
         elif "2.5-flash" in lower or "flash-latest" in lower:
-            config["thinkingConfig"] = {"thinkingBudget": 0}
+            config["thinkingConfig"] = {"thinkingBudget": 512}
         elif "2.5-pro" in lower:
-            config["thinkingConfig"] = {"thinkingBudget": 128}
+            config["thinkingConfig"] = {"thinkingBudget": 256}
     else:
         if "gemini-3" in lower:
             config["thinkingConfig"] = {"thinkingLevel": "high"}
@@ -300,12 +375,20 @@ async def _call_gemini_stream(
     }
 
     gen_config = body.get("generationConfig")
-    # Allow fallback: minimal -> low -> remove thinkingConfig if Gemini rejects thinking params.
-    for _attempt in range(3):
+    # Allow fallback: strip unsupported responseJsonSchema, or step down/strip thinkingConfig.
+    for _attempt in range(4):
         async with client.stream("POST", url, headers=headers, json=body) as response:
             if not response.is_success:
                 raw_err = (await response.aread()).decode("utf-8", errors="replace")
                 parsed_err = _extract_error_message_from_text(raw_err)
+                if (
+                    response.status_code == 400
+                    and isinstance(gen_config, dict)
+                    and "responseJsonSchema" in gen_config
+                    and _is_schema_param_error(parsed_err)
+                ):
+                    gen_config.pop("responseJsonSchema", None)
+                    continue
                 if (
                     response.status_code == 400
                     and isinstance(gen_config, dict)
@@ -364,7 +447,7 @@ async def _invoke_provider(
     mode = _normalize_read_mode(read_mode)
     effective_read_timeout = read_timeout if read_timeout is not None else (45.0 if mode == "fast" else 85.0)
     timeout = httpx.Timeout(connect=10.0, read=effective_read_timeout, write=15.0, pool=10.0)
-    max_tokens = 2048 if mode == "fast" else 4096
+    max_tokens = 3072 if mode == "fast" else 6144
 
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:

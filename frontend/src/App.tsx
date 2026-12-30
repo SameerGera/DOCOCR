@@ -76,7 +76,7 @@ import {
   parseLocalDate,
   shiftOffSunday,
 } from './utils/followUp';
-import { compressPrescriptionImage } from './utils/imageCompress';
+import { compressPrescriptionImage, rotateImageFile } from './utils/imageCompress';
 import {
   BUNDLED_TEMPLATE_URL,
   TEMPLATE_NONE_SENTINEL,
@@ -281,6 +281,7 @@ export default function App() {
   const toastTouchStartRef = useRef<number | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const vitalsTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const adviceTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const dragDepthRef = useRef(0);
@@ -705,6 +706,16 @@ export default function App() {
     };
   }, [scanFile]);
 
+  // Auto-resize Vitals / Complaints textarea
+  useEffect(() => {
+    const el = vitalsTextareaRef.current;
+    if (!el) {
+      return;
+    }
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(el.scrollHeight, 62)}px`;
+  }, [prescription.clinical.vitals_and_complaints, activeTab]);
+
   // Auto-resize Advice & Follow-Up textarea
   useEffect(() => {
     const el = adviceTextareaRef.current;
@@ -827,7 +838,7 @@ export default function App() {
   };
 
   const runExtraction = useCallback(
-    async (file: File) => {
+    async (file: File, modeOverride?: 'fast' | 'deep') => {
       if (isScanningRef.current) {
         return;
       }
@@ -837,6 +848,11 @@ export default function App() {
       ) {
         showToast('error', 'Please select a valid prescription image file.');
         return;
+      }
+
+      const activeMode = modeOverride ?? readMode;
+      if (modeOverride && modeOverride !== readMode) {
+        setReadMode(modeOverride);
       }
 
       isScanningRef.current = true;
@@ -850,19 +866,19 @@ export default function App() {
 
       const startedAt = performance.now();
       try {
-        const compressedFile = await compressPrescriptionImage(file, readMode);
+        const compressedFile = await compressPrescriptionImage(file, activeMode);
         setScanStage(2);
         const { data: extracted, meta } = await extractPrescription(compressedFile, {
           provider,
           model_name: modelName.trim() || undefined,
           base_url:
             provider === 'openrouter' ? baseUrl.trim() || OPENROUTER_DEFAULT_BASE_URL : undefined,
-          read_mode: readMode,
+          read_mode: activeMode,
         });
         const totalMs = Math.max(0, Math.round(performance.now() - startedAt));
         setLastScanTiming({
           totalMs,
-          readMode: meta.readMode ?? readMode,
+          readMode: meta.readMode ?? activeMode,
         });
 
         const baseDateForFu =
@@ -911,6 +927,24 @@ export default function App() {
       }
     },
     [provider, modelName, baseUrl, readMode, showToast, syncedTodayStr, skipSundays]
+  );
+
+  const handleRescanRotated = useCallback(
+    async (degrees: number) => {
+      if (!scanFile || isScanningRef.current) {
+        return;
+      }
+      try {
+        const rotated = await rotateImageFile(scanFile, degrees);
+        await runExtraction(rotated);
+      } catch (err) {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : 'Unable to rotate image for re-scan.'
+        );
+      }
+    },
+    [scanFile, runExtraction, showToast]
   );
 
   // Global Ctrl+V / Cmd+V clipboard image paste listener
@@ -1787,7 +1821,11 @@ export default function App() {
                 data-fold-pane="left"
                 className="hidden min-[680px]:sticky min-[680px]:top-4 min-[680px]:col-span-5 min-[680px]:block"
               >
-                <ScanViewer file={scanFile} />
+                <ScanViewer
+                  file={scanFile}
+                  isScanning={isScanning}
+                  onRescanRotated={(deg) => void handleRescanRotated(deg)}
+                />
               </div>
             )}
 
@@ -1937,10 +1975,22 @@ export default function App() {
                   </div>
 
                   {lastScanTiming ? (
-                    <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
-                      Scanned in {(lastScanTiming.totalMs / 1000).toFixed(1)}s ·{' '}
-                      {lastScanTiming.readMode === 'deep' ? 'Deep' : 'Fast'}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
+                        Scanned in {(lastScanTiming.totalMs / 1000).toFixed(1)}s ·{' '}
+                        {lastScanTiming.readMode === 'deep' ? 'Deep' : 'Fast'}
+                      </span>
+                      {scanFile && lastScanTiming.readMode === 'fast' && (
+                        <button
+                          type="button"
+                          disabled={isScanning}
+                          onClick={() => void runExtraction(scanFile, 'deep')}
+                          className="inline-flex min-h-[28px] items-center rounded-full border border-blue-300 bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300"
+                        >
+                          Re-scan in Deep Read
+                        </button>
+                      )}
+                    </div>
                   ) : (
                     <span className="text-[11px] text-slate-400 dark:text-slate-500">
                       Drag &amp; drop an image or press Ctrl+V / Cmd+V to paste
@@ -2008,7 +2058,11 @@ export default function App() {
                       </button>
                       {mobileViewerOpen && (
                         <div className="mt-2">
-                          <ScanViewer file={scanFile} />
+                          <ScanViewer
+                            file={scanFile}
+                            isScanning={isScanning}
+                            onRescanRotated={(deg) => void handleRescanRotated(deg)}
+                          />
                         </div>
                       )}
                     </div>
@@ -2017,23 +2071,35 @@ export default function App() {
                   {showReviewBanner && (
                     <div
                       role="alert"
-                      className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+                      className="flex flex-wrap items-start justify-between gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
                     >
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                      <div>
-                        <span className="font-bold">Verification Required: </span>
-                        {flaggedMedCount > 0 ? (
-                          <span>
-                            {flaggedMedCount} {flaggedMedCount === 1 ? 'item is' : 'items are'}{' '}
-                            flagged as hard to read and need verification against the original scan.
-                          </span>
-                        ) : (
-                          <span>
-                            Overall scan confidence is low. Please verify every field against the
-                            original scan.
-                          </span>
-                        )}
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                        <div>
+                          <span className="font-bold">Verification Required: </span>
+                          {flaggedMedCount > 0 ? (
+                            <span>
+                              {flaggedMedCount} {flaggedMedCount === 1 ? 'item is' : 'items are'}{' '}
+                              flagged as hard to read and need verification against the original scan.
+                            </span>
+                          ) : (
+                            <span>
+                              Overall scan confidence is low. Please verify every field against the
+                              original scan.
+                            </span>
+                          )}
+                        </div>
                       </div>
+                      {scanFile && lastScanTiming?.readMode === 'fast' && (
+                        <button
+                          type="button"
+                          disabled={isScanning}
+                          onClick={() => void runExtraction(scanFile, 'deep')}
+                          className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg bg-[#0d6efd] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#0b5ed7] disabled:opacity-60"
+                        >
+                          Re-scan in Deep Read
+                        </button>
+                      )}
                     </div>
                   )}
                 </section>
@@ -2218,9 +2284,10 @@ export default function App() {
                         </button>
                       )}
                     </div>
-                    <input
+                    <textarea
+                      ref={vitalsTextareaRef}
                       id="vitals-complaints"
-                      type="text"
+                      rows={2}
                       value={prescription.clinical.vitals_and_complaints}
                       onChange={(e) =>
                         setPrescription((prev) => ({
@@ -2229,7 +2296,7 @@ export default function App() {
                         }))
                       }
                       placeholder="BP, Temp, Chief Complaints"
-                      className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[38px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                      className="w-full resize-none overflow-hidden rounded-lg border border-slate-300 bg-white px-3 py-2 text-base leading-snug text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                     />
                   </div>
 

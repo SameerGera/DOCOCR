@@ -3,12 +3,120 @@
 from __future__ import annotations
 
 from difflib import SequenceMatcher
+from datetime import date
+import re
 from typing import Any, Optional
 
 from app.schemas import AppliedAutoFix, PrescriptionExtractionResponse
 
 _FUZZY_MIN_LEN = 5
 _FUZZY_THRESHOLD = 0.88
+
+_ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_DMY_DATE_RE = re.compile(r"^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2}|\d{4})$")
+_STRENGTH_UNIT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(mg|mcg|ml|gm|g|iu|%)\b", re.IGNORECASE)
+_CIRCLED_MAP = str.maketrans(
+    {
+        "①": "1",
+        "②": "2",
+        "③": "3",
+        "④": "4",
+        "⑤": "5",
+        "½": "1/2",
+        "—": "-",
+        "–": "-",
+    }
+)
+_PATTERN_FREQ_MAP: dict[str, str] = {
+    "1-0-0": "Once daily (Morning)",
+    "0-1-0": "Once daily (Afternoon)",
+    "0-0-1": "Once daily (Night)",
+    "1-0-1": "Twice daily (BD)",
+    "1-1-0": "Twice daily (Morning & Afternoon)",
+    "0-1-1": "Twice daily (Afternoon & Night)",
+    "1-1-1": "Three times daily (TDS)",
+    "1-1-1-1": "Four times daily (QID)",
+    "1/2-0-1/2": "Half tab twice daily",
+    "1/2-0-0": "Half tab once daily (Morning)",
+    "0-0-1/2": "Half tab once daily (Night)",
+}
+
+
+def normalize_extracted_date(raw_date: Optional[str]) -> Optional[str]:
+    """Normalize Indian DD/MM/YY(YY), DD-MM-YY(YY), DD.MM.YY(YY) dates into YYYY-MM-DD."""
+    if raw_date is None:
+        return None
+    cleaned = str(raw_date).strip()
+    if not cleaned:
+        return None
+
+    iso_match = _ISO_DATE_RE.match(cleaned)
+    if iso_match:
+        return cleaned
+
+    dmy_match = _DMY_DATE_RE.match(cleaned)
+    if not dmy_match:
+        return cleaned
+
+    day = int(dmy_match.group(1))
+    month = int(dmy_match.group(2))
+    raw_year = dmy_match.group(3)
+    if len(raw_year) == 2:
+        yy = int(raw_year)
+        year = 2000 + yy if yy <= 49 else 1900 + yy
+    else:
+        year = int(raw_year)
+
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError:
+        return cleaned
+
+
+def _normalize_dosage_pattern_key(pattern: str) -> str:
+    translated = pattern.translate(_CIRCLED_MAP)
+    return re.sub(r"\s*-\s*", "-", translated.strip())
+
+
+def backfill_frequency_from_pattern(pattern: Optional[str]) -> Optional[str]:
+    """Return a human-readable frequency label for common dash dosage patterns."""
+    if not pattern:
+        return None
+    key = _normalize_dosage_pattern_key(pattern)
+    return _PATTERN_FREQ_MAP.get(key)
+
+
+def normalize_strength_spacing(strength: Optional[str]) -> Optional[str]:
+    """Normalize compact unit spacing such as '2mg' -> '2 mg', '500mg' -> '500 mg'."""
+    if strength is None:
+        return None
+    cleaned = str(strength).strip()
+    if not cleaned:
+        return None
+    return _STRENGTH_UNIT_RE.sub(lambda m: f"{m.group(1)} {m.group(2).lower()}", cleaned)
+
+
+def normalize_extracted_prescription(
+    result: PrescriptionExtractionResponse,
+) -> PrescriptionExtractionResponse:
+    """Apply deterministic date, dosage->frequency, and strength-unit cleanups."""
+    if result.patient.date:
+        result.patient.date = normalize_extracted_date(result.patient.date)
+    if result.follow_up.follow_up_date:
+        result.follow_up.follow_up_date = normalize_extracted_date(
+            result.follow_up.follow_up_date
+        )
+
+    for med in result.medications:
+        if med.strength:
+            med.strength = normalize_strength_spacing(med.strength)
+        if med.dosage_pattern:
+            med.dosage_pattern = _normalize_dosage_pattern_key(med.dosage_pattern)
+            if not (med.frequency and med.frequency.strip()):
+                inferred = backfill_frequency_from_pattern(med.dosage_pattern)
+                if inferred:
+                    med.frequency = inferred
+    return result
 
 
 def _norm(text: str) -> str:

@@ -1,6 +1,6 @@
 export type ReadMode = 'fast' | 'deep';
 
-const FALLBACK_MAX_DIMENSION = 1600;
+const FALLBACK_MAX_DIMENSION = 1800;
 const TARGET_MAX_BYTES = 3.5 * 1024 * 1024;
 const HEIC_MAX_BYTES = 4.2 * 1024 * 1024;
 
@@ -129,8 +129,8 @@ export async function compressPrescriptionImage(
     );
   }
 
-  const maxDimension = readMode === 'deep' ? 1600 : 1280;
-  const initialQuality = readMode === 'deep' ? 0.85 : 0.8;
+  const maxDimension = readMode === 'deep' ? 2048 : 1600;
+  const initialQuality = readMode === 'deep' ? 0.88 : 0.84;
 
   const decoded = await decodeImage(file);
   try {
@@ -159,6 +159,36 @@ export async function compressPrescriptionImage(
     return new File([blob], toJpegFileName(file.name), {
       type: 'image/jpeg',
       lastModified: file.lastModified,
+    });
+  } finally {
+    decoded.cleanup();
+  }
+}
+
+export async function rotateImageFile(file: File, degrees: number): Promise<File> {
+  const norm = ((Math.round(degrees / 90) * 90) % 360 + 360) % 360;
+  if (norm === 0) {
+    return file;
+  }
+  const decoded = await decodeImage(file);
+  try {
+    const swap = norm === 90 || norm === 270;
+    const canvas = document.createElement('canvas');
+    canvas.width = swap ? decoded.height : decoded.width;
+    canvas.height = swap ? decoded.width : decoded.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Could not initialize canvas context for rotation.');
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate((norm * Math.PI) / 180);
+    ctx.drawImage(decoded.source, -decoded.width / 2, -decoded.height / 2);
+    const blob = await canvasToJpegBlob(canvas, 0.92);
+    return new File([blob], toJpegFileName(file.name), {
+      type: 'image/jpeg',
+      lastModified: Date.now(),
     });
   } finally {
     decoded.cleanup();

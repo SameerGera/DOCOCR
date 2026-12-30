@@ -27,7 +27,7 @@ from app.schemas import (
 )
 from app.security import decrypt_user_key, validate_base_url
 from app.services.llm_router import extract_prescription, extract_prescription_with_meta
-from app.services.postprocess import apply_ocr_corrections
+from app.services.postprocess import apply_ocr_corrections, normalize_extracted_prescription
 from app.services.preprocessor import MAX_FILE_BYTES, preprocess_image
 
 router = APIRouter(prefix="/api/v1/prescriptions", tags=["prescriptions"])
@@ -56,7 +56,7 @@ async def extract_prescription_endpoint(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     norm_mode = "deep" if (read_mode or "").strip().lower() == "deep" else "fast"
-    max_dim = 1600 if norm_mode == "deep" else 1280
+    max_dim = 2048 if norm_mode == "deep" else 1600
 
     if x_llm_api_key and x_llm_api_key.strip():
         resolved_provider = req_provider or "gemini"
@@ -125,9 +125,10 @@ async def extract_prescription_endpoint(
         )
     llm_ms = (time.perf_counter() - t1) * 1000.0
 
-    # Layer 2: deterministic per-user post-OCR auto-fix quirk
+    # Layer 2: deterministic clinical cleanup + per-user post-OCR auto-fix quirk
     if isinstance(result, dict):
         result = PrescriptionExtractionResponse.model_validate(result)
+    result = normalize_extracted_prescription(result)
     result = apply_ocr_corrections(result, corrections)
 
     response.headers["X-Preprocess-Ms"] = str(round(preprocess_ms))

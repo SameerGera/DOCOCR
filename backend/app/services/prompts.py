@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any, Optional
+
 _SHARED_CLINICAL_RULES = """Follow these strict rules:
 
 1. ANTI-HALLUCINATION & SAFETY RULES:
@@ -11,40 +13,63 @@ _SHARED_CLINICAL_RULES = """Follow these strict rules:
 - NEVER confuse units: carefully distinguish `mg`, `mcg`, and `ml`.
 - Ignore printed clinic template boilerplate, ads, watermarks, and pharmacy footers EXCEPT Doctor Name, Clinic Name, Registration No, and Date.
 
-2. CLINICAL SHORTHAND DECODING GUIDE:
-- Forms: Tab (Tablet), Cap (Capsule), Syp (Syrup), Inj (Injection), Oint/Cr (Ointment/Cream), Drops/E/D (Drops/Eye Drops), Inh/Rotacap (Inhaler/Rotacap).
-- Frequency: OD / 1-0-0 / 0-0-1 (once daily), BD / BID / 1-0-1 (twice daily), TDS / TID / 1-1-1 (three times daily), QID / 1-1-1-1 (four times daily), HS / 0-0-1 HS (at bedtime), SOS / PRN (as needed), STAT (immediately), 1/2-0-1/2 (half morning, half night).
-- Meal timing: AC / B/F = Before food, PC / A/F = After food, Empty stomach = Before breakfast.
-- Duration: x 5d / x 5/7 (5 days), x 2w (2 weeks), x 1m (1 month), cont. (continue).
-- Clinical notes: c/o (complaints of), h/o (history of), k/c/o (known case of), O/E (on examination), RBS/FBS/PPBS (blood sugar tests), Adv (advice), R/A (review after), F/U (follow-up).
-- Contact extraction: extract any written patient phone/mobile number (Ph, Mob, M:, Tel, or standalone 10-digit Indian mobile number) into "patient.phone".
+2. PATIENT VS. DOCTOR DISAMBIGUATION:
+- Look near `Name`, `Pt.`, `UHID`, `OPD No`, `Age/Sex`, or the top-left/top-right handwritten header for `patient.name`.
+- Watch closely for Indian honorifics (`Mr.`, `Ms.`, `Mrs.`, `Smt.`, `Master`, `Baby of`, `B/o`) — do NOT misread handwritten `Ms.` or `Mr.` as `Dr.`!
+- Doctor name usually appears in the printed letterhead or in the bottom signature rubber stamp; put stamp text into `doctor_info.doctor_name` / `doctor_info.registration_no`, NEVER overwriting `patient.name`.
+- Extract any written patient phone/mobile number (`Ph`, `Mob`, `M:`, `Tel`, or standalone 10-digit Indian mobile number) into `patient.phone`.
 
-3. COMPACT OUTPUT SPEED RULE:
+3. INDIAN DATE NORMALIZATION:
+- Always normalize dates to `YYYY-MM-DD` assuming Indian `DD/MM/YYYY` order (e.g., `9/07/20` -> `2020-07-09`, `19/07/24` -> `2024-07-19`, `30/12/26` -> `2026-12-30`).
+
+4. CLINICAL SHORTHAND, SHARED DURATIONS & DOSAGE PATTERNS:
+- Forms: Tab (Tablet), Cap (Capsule), Syp (Syrup), Inj (Injection), Oint/Cr (Ointment/Cream), Drops/E/D (Drops/Eye Drops), Inh/Rotacap (Inhaler/Rotacap).
+- Mouth-dissolving tags like `MD` / `ODT` after a drug name (e.g., `Lopez MD`): keep in `name` or `instructions`.
+- Shared duration brackets: When a single duration (e.g., `x 10 days`, `x 5d`, `x 1m`) is written once below or braced beside a group of 2–4 medicines, propagate that shared duration to EVERY medicine in the group instead of leaving upper rows empty!
+- Decode handwritten dash/dot/circle dosage patterns into BOTH `dosage_pattern` AND human `frequency`:
+  - `1-0-0` / `1—0—0` -> `dosage_pattern: "1-0-0"`, `frequency: "Once daily (Morning)"`
+  - `0-0-1` / `0—0—①` -> `dosage_pattern: "0-0-1"`, `frequency: "Once daily (Night/HS)"`
+  - `1-0-1` -> `dosage_pattern: "1-0-1"`, `frequency: "Twice daily (BD)"`
+  - `1-1-1` -> `dosage_pattern: "1-1-1"`, `frequency: "Three times daily (TDS)"`
+  - `1-1-1-1` -> `dosage_pattern: "1-1-1-1"`, `frequency: "Four times daily (QID)"`
+  - `½-0-½` -> `dosage_pattern: "1/2-0-1/2"`, `frequency: "Half tab twice daily"`
+  - `SOS` / `PRN` (as needed), `STAT` (immediately).
+- Meal timing: AC / B/F = Before food, PC / A/F = After food, Empty stomach = Before breakfast.
+- Clinical notes: c/o (complaints of), h/o (history of), k/c/o (known case of), O/E (on examination), RBS/FBS/PPBS (blood sugar tests), Adv (advice), R/A (review after), F/U (follow-up).
+
+5. CROSS-DRUG CLINICAL CONTEXT REASONING:
+- Cross-check complaints, history, and diagnosis against the whole medicine list (e.g., psychiatric prescriptions pairing Pacitane with benzodiazepines/antipsychotics, respiratory prescriptions pairing inhalers + montelukast/levocetirizine, diabetic prescriptions pairing metformin/glimepiride) to disambiguate messy letters — while STILL marking `confidence: "low"` and `needs_review: true` whenever strokes remain genuinely ambiguous.
+
+6. FOLLOW-UP EXTRACTION (NO GUESSING FROM MED DURATIONS):
+- Extract explicit follow-up phrases like `To f/u SOS / 10 days`, `F/U after 10d`, `R/A 2w`, `Review after 1 month` into `follow_up` (e.g., `interval_days: 10`, `interval_label: "After 10 days"`, `notes: "SOS"`) AND keep them in `advice_and_followup`.
+- Leave `follow_up` empty/null if NO explicit follow-up is written — NEVER guess from medication duration.
+
+7. COMPACT OUTPUT SPEED RULE:
 - OMIT any JSON key whose value is null, empty string "", or empty array [].
 - OMIT "needs_review" unless it is true.
 - OMIT "confidence" when it is "high" (only emit "medium" or "low").
 - Return ONLY a single raw JSON object (no markdown fences, no commentary, no extra prose)."""
 
-from typing import Any, Optional
-
-_BASE_SCHEMA_HINT = """Schema keys (omit any null/empty keys):
+_BASE_SCHEMA_HINT = """Schema keys (write `raw_transcription` FIRST, then map all other keys; omit null/empty optional keys):
+- raw_transcription: string (concise line-by-line transcription, 1 short line per handwritten line, no commentary)
 - overall_confidence: "high" | "medium" | "low" (omit if "high")
 - doctor_info: {doctor_name, clinic_name, registration_no}
-- patient: {phone (string | null, mobile/contact number if written, e.g. "9876543210"), name, age_sex, date}
+- patient: {phone, name, age_sex, date (YYYY-MM-DD)}
 - clinical: {vitals_and_complaints, diagnosis}
 - medications: [{form, name, generic_composition, strength, dosage_pattern, frequency, timing, duration, instructions, confidence, needs_review, uncertainty_note}]
 - investigations_ordered: [string]
 - advice_and_followup: string
-- follow_up: { "interval_days": "integer | null (ONLY if an explicit follow-up/review interval is written, e.g. 'F/U 5d'->5, '1w'->7, '2w'->14, '1m'->30; null if no follow-up is written — NEVER guess from medication duration)", "interval_label": "string | null", "follow_up_date": "string | null (YYYY-MM-DD ONLY if an explicit follow-up date is written)", "notes": "string | null" }
+- follow_up: {interval_days (int | null), interval_label, follow_up_date (YYYY-MM-DD | null), notes}
 - unclear_or_missed_notes: [string]"""
 
 SYSTEM_PROMPT_FAST = (
     "You are a senior clinical pharmacist and medical transcription specialist trained on messy "
     "Indian and international outpatient (OPD) handwritten prescriptions.\n\n"
     + _SHARED_CLINICAL_RULES
-    + "\n\n4. FAST EXTRACTION MODE:\n"
-    "- DO NOT generate \"raw_transcription\" (skip duplicating the full page text). "
-    "Extract directly into the compact JSON schema below using full-page clinical context.\n\n"
+    + "\n\n8. FAST LINE-FIRST EXTRACTION MODE:\n"
+    "- Start with a concise, verbatim `raw_transcription` (strictly 1 short line per handwritten line, "
+    "no prose commentary) so you do not skip patient names, complaints, shared durations, or medicines, "
+    "then immediately populate the compact JSON schema below.\n\n"
     + _BASE_SCHEMA_HINT
 )
 
@@ -52,19 +77,22 @@ SYSTEM_PROMPT_DEEP = (
     "You are a senior clinical pharmacist and medical transcription specialist trained on messy "
     "Indian and international outpatient (OPD) handwritten prescriptions.\n\n"
     + _SHARED_CLINICAL_RULES
-    + "\n\n4. DEEP TWO-STEP EXTRACTION:\n"
-    "- Step 1: Write a concise line-by-line transcription of relevant printed and handwritten text "
-    "into \"raw_transcription\".\n"
-    "- Step 2: Using full-page clinical context (e.g., Diagnosis informs ambiguous drug spellings), "
-    "map every detail into the compact JSON schema below.\n\n"
-    "- raw_transcription: string\n"
+    + "\n\n8. DEEP TWO-STEP EXTRACTION:\n"
+    "- Step 1: Write a thorough line-by-line transcription of relevant printed headers, bottom rubber "
+    "stamps, and every handwritten line into `raw_transcription`.\n"
+    "- Step 2: Using full-page clinical context and shared duration brackets, map every detail into "
+    "the compact JSON schema below.\n\n"
     + _BASE_SCHEMA_HINT
 )
 
 # Backwards-compatible default alias
 SYSTEM_PROMPT = SYSTEM_PROMPT_FAST
 
-USER_PROMPT = "Extract this prescription to compact JSON per system rules. Omit null/empty keys."
+USER_PROMPT = (
+    "Transcribe each handwritten line concisely into `raw_transcription` first, then extract "
+    "every prescription field (patient name vs doctor stamp, YYYY-MM-DD date, shared durations, "
+    "dosage patterns, explicit follow-up) into compact JSON per system rules. Omit null/empty keys."
+)
 
 REPAIR_PROMPT = """Your previous output failed JSON or schema validation.
 Return ONLY a valid compact JSON object with no markdown fences and no commentary. Omit null/empty keys.
@@ -109,7 +137,7 @@ def build_system_prompt(
         return base
 
     memory_block = (
-        "\n\n5. DOCTOR HANDWRITING SPELLING MEMORY (learned from this user's prior corrections):\n"
+        "\n\n9. DOCTOR HANDWRITING SPELLING MEMORY (learned from this user's prior corrections):\n"
         "When the handwriting genuinely matches one of these commonly misread terms, prefer the corrected spelling:\n"
         + "\n".join(lines)
     )

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { RotateCcw, RotateCw, ZoomIn, ZoomOut } from 'lucide-react';
+import { RotateCcw, RotateCw, ScanLine, ZoomIn, ZoomOut } from 'lucide-react';
 
 interface ScanViewerProps {
   file: File;
+  isScanning?: boolean;
+  onRescanRotated?: (degrees: number) => void;
 }
 
 const MIN_ZOOM = 1.0;
@@ -24,7 +26,11 @@ function distance(a: Point, b: Point): number {
   return Math.hypot(b.x - a.x, b.y - a.y);
 }
 
-export default function ScanViewer({ file }: ScanViewerProps) {
+export default function ScanViewer({
+  file,
+  isScanning = false,
+  onRescanRotated,
+}: ScanViewerProps) {
   const [objectUrl, setObjectUrl] = useState<string>('');
   const [zoom, setZoom] = useState<number>(1);
   const [rotation, setRotation] = useState<number>(0);
@@ -221,6 +227,18 @@ export default function ScanViewer({ file }: ScanViewerProps) {
             <RotateCcw className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
             <span>Reset</span>
           </button>
+
+          {rotation % 360 !== 0 && onRescanRotated && (
+            <button
+              type="button"
+              disabled={isScanning}
+              onClick={() => onRescanRotated(rotation)}
+              className="ml-1 inline-flex min-h-[44px] items-center gap-1 rounded-md bg-[#1e823b] px-2.5 py-1 text-xs font-bold text-white hover:bg-[#17692f] disabled:opacity-60 sm:min-h-[30px]"
+            >
+              <ScanLine className="h-3.5 w-3.5" />
+              <span>Re-scan Rotated</span>
+            </button>
+          )}
         </div>
       </div>
 

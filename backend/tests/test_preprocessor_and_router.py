@@ -108,8 +108,8 @@ def test_preprocessor_resizes_3000x2000_rgb_preserving_aspect_and_mode() -> None
     assert len(b64_str) > 0
     with Image.open(BytesIO(out_bytes)) as img:
         assert img.mode == "RGB"
-        assert max(img.size) == 1280
-        assert img.size == (1280, 853)
+        assert max(img.size) == 1600
+        assert img.size == (1600, 1067)
 
 
 def test_preprocessor_rejects_oversized_payload_413() -> None:
@@ -467,13 +467,15 @@ async def test_gemini_fast_mode_thinking_config_and_no_raw_transcription_prompt(
     )
 
     cfg_25 = captured_bodies[0]["generationConfig"]
-    assert cfg_25["thinkingConfig"] == {"thinkingBudget": 0}
-    assert cfg_25["maxOutputTokens"] == 2048
+    assert cfg_25["thinkingConfig"] == {"thinkingBudget": 512}
+    assert cfg_25["maxOutputTokens"] == 3072
+    assert "responseJsonSchema" in cfg_25
     sys_text = captured_bodies[0]["systemInstruction"]["parts"][0]["text"]
-    assert 'DO NOT generate "raw_transcription"' in sys_text
+    assert "raw_transcription" in sys_text
 
     cfg_38 = captured_bodies[1]["generationConfig"]
-    assert cfg_38["thinkingConfig"] == {"thinkingLevel": "minimal"}
+    assert cfg_38["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert "responseJsonSchema" in cfg_38
 
 
 @pytest.mark.asyncio
@@ -519,11 +521,6 @@ async def test_gemini_thinking_level_fallback_minimal_to_low_to_none(
         if len(attempts) == 1:
             return httpx.Response(
                 400,
-                json={"error": {"message": "Unsupported thinkingLevel: minimal"}},
-            )
-        if len(attempts) == 2:
-            return httpx.Response(
-                400,
                 json={"error": {"message": "thinkingConfig is not supported for this model"}},
             )
         return httpx.Response(
@@ -541,9 +538,8 @@ async def test_gemini_thinking_level_fallback_minimal_to_low_to_none(
         read_mode="fast",
     )
     assert result.medications[0].name == "Crocin"
-    assert attempts[0]["thinkingConfig"] == {"thinkingLevel": "minimal"}
-    assert attempts[1]["thinkingConfig"] == {"thinkingLevel": "low"}
-    assert "thinkingConfig" not in attempts[2]
+    assert attempts[0]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert "thinkingConfig" not in attempts[1]
 
 
 @pytest.mark.asyncio
@@ -622,3 +618,83 @@ async def test_compact_json_omitting_nulls_and_capitalized_confidence_no_repair(
     assert result.clinical.diagnosis == ""
     assert result.medications[0].confidence == "high"
     assert result.medications[1].name == "[ILLEGIBLE]"
+
+
+def test_postprocess_normalizes_indian_dates_frequency_and_strength() -> None:
+    from app.services.postprocess import (
+        normalize_extracted_date,
+        normalize_extracted_prescription,
+    )
+
+    assert normalize_extracted_date("9/07/20") == "2020-07-09"
+    assert normalize_extracted_date("19-07-2024") == "2024-07-19"
+    assert normalize_extracted_date("2026-12-30") == "2026-12-30"
+    assert normalize_extracted_date("not-a-date") == "not-a-date"
+
+    rx = PrescriptionExtractionResponse(
+        patient={"name": "Ms. Asha", "date": "9/07/20"},
+        follow_up={"follow_up_date": "19/07/20"},
+        medications=[
+            {"name": "Pacitane", "strength": "2mg", "dosage_pattern": "1-0-0"},
+            {"name": "Metformin", "strength": "500mg", "dosage_pattern": "1-0-1"},
+            {"name": "Atorva", "strength": "10mg", "dosage_pattern": "0-0-①"},
+        ],
+    )
+    cleaned = normalize_extracted_prescription(rx)
+    assert cleaned.patient.date == "2020-07-09"
+    assert cleaned.follow_up.follow_up_date == "2020-07-19"
+    assert cleaned.medications[0].strength == "2 mg"
+    assert cleaned.medications[0].frequency == "Once daily (Morning)"
+    assert cleaned.medications[1].strength == "500 mg"
+    assert cleaned.medications[1].frequency == "Twice daily (BD)"
+    assert cleaned.medications[2].dosage_pattern == "0-0-1"
+    assert cleaned.medications[2].frequency == "Once daily (Night)"
+
+
+@pytest.mark.asyncio
+async def test_gemini_retries_without_response_json_schema_on_400(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempts: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        attempts.append(dict(body.get("generationConfig", {})))
+        if len(attempts) == 1:
+            return httpx.Response(
+                400,
+                json={"error": {"message": "Unknown name 'responseJsonSchema'"}},
+            )
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": '{"medications":[{"name":"Dolo"}]}'}]}}]},
+        )
+
+    _install_mock_httpx(monkeypatch, handler)
+    result = await extract_prescription(
+        image_b64="ZmFrZQ==",
+        mime_type="image/jpeg",
+        provider="gemini",
+        api_key="AIzaSySchemaFallbackKey",
+        model="gemini-2.5-flash",
+        read_mode="fast",
+    )
+    assert result.medications[0].name == "Dolo"
+    assert "responseJsonSchema" in attempts[0]
+    assert "responseJsonSchema" not in attempts[1]
+
+
+def test_preprocessor_enhances_rgb_jpeg_even_in_fast_mode() -> None:
+    img = Image.new("RGB", (400, 300), (210, 205, 195))
+    draw = ImageDraw.Draw(img)
+    draw.text((40, 120), "Tab Pacitane 2mg", fill=(90, 95, 120))
+    buf = BytesIO()
+    img.save(buf, format="JPEG", quality=80)
+    raw = buf.getvalue()
+
+    out_bytes, mime_type, _b64 = preprocess_image(raw, "image/jpeg", max_dimension=1600, read_mode="fast")
+    assert mime_type == "image/jpeg"
+    # Verify Fast mode did NOT blindly return the exact un-enhanced input bytes
+    assert out_bytes != raw
+    with Image.open(BytesIO(out_bytes)) as out_img:
+        assert out_img.mode == "RGB"
