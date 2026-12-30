@@ -6,12 +6,12 @@
     },
     "backend": {
       "root": "backend/",
-      "entrypoint": "main:app"
-    }
-  },
-  "functions": {
-    "backend/main.py": {
-      "maxDuration": 60
+      "entrypoint": "main:app",
+      "functions": {
+        "main.py": {
+          "maxDuration": 120
+        }
+      }
     }
   },
   "rewrites": [
