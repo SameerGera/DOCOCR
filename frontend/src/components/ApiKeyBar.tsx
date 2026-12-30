@@ -270,99 +270,111 @@ export default function ApiKeyBar({
     hasSavedKeyForProvider || provider === 'openrouter' || apiKeyInput.trim().length >= 12;
 
   return (
-    <section className="space-y-2.5">
-      <div className="flex flex-col gap-2 min-[420px]:flex-row min-[420px]:flex-wrap min-[420px]:items-center">
-        <select
-          aria-label="LLM Provider"
-          value={provider}
-          onChange={(e) => handleProviderSelect(e.target.value as ProviderType)}
-          className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base font-medium text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 min-[420px]:w-auto sm:min-h-[34px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-        >
-          {PROVIDER_OPTIONS.map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
+    <section className="space-y-4">
+      <div className="space-y-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div>
+            <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+              Provider
+            </label>
+            <select
+              aria-label="LLM Provider"
+              value={provider}
+              onChange={(e) => handleProviderSelect(e.target.value as ProviderType)}
+              className="min-h-[40px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-2.5 py-1.5 text-sm font-medium text-zinc-900 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:bg-zinc-900"
+            >
+              {PROVIDER_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
 
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <select
-            aria-label="LLM Model"
-            disabled={isLoadingModels}
-            value={isLoadingModels ? '' : selectModelValue}
-            onChange={(e) => handleModelSelect(e.target.value)}
-            className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base font-medium text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-50 disabled:text-slate-500 sm:min-h-[34px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:disabled:bg-slate-800/60 dark:disabled:text-slate-400"
-          >
-            {isLoadingModels ? (
-              <option value="">Loading models from API...</option>
-            ) : (
-              <>
-                {models.length === 0 && !modelName && (
-                  <option value="" disabled>
-                    Save API key to load live models
-                  </option>
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+              Model
+            </label>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <select
+                aria-label="LLM Model"
+                disabled={isLoadingModels}
+                value={isLoadingModels ? '' : selectModelValue}
+                onChange={(e) => handleModelSelect(e.target.value)}
+                className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-zinc-200 bg-zinc-100/70 px-2.5 py-1.5 text-sm font-medium text-zinc-900 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 disabled:opacity-60 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:bg-zinc-900"
+              >
+                {isLoadingModels ? (
+                  <option value="">Loading models from API...</option>
+                ) : (
+                  <>
+                    {models.length === 0 && !modelName && (
+                      <option value="" disabled>
+                        Save API key to load live models
+                      </option>
+                    )}
+                    {modelName && !modelInList && !showingCustom && (
+                      <option value={modelName} title={modelName}>
+                        {modelName}
+                        {models.length > 0 ? ' — Saved (unlisted)' : ''}
+                      </option>
+                    )}
+                    {models.map((m) => {
+                      const label =
+                        m.display_name && m.display_name !== m.id
+                          ? `${m.display_name} (${m.id})`
+                          : m.id;
+                      return (
+                        <option key={m.id} value={m.id} title={m.id}>
+                          {label}
+                        </option>
+                      );
+                    })}
+                    <option value={CUSTOM_MODEL_VALUE}>Custom model ID...</option>
+                  </>
                 )}
-                {modelName && !modelInList && !showingCustom && (
-                  <option value={modelName} title={modelName}>
-                    {modelName}
-                    {models.length > 0 ? ' — Saved (unlisted)' : ''}
-                  </option>
-                )}
-                {models.map((m) => {
-                  const label =
-                    m.display_name && m.display_name !== m.id
-                      ? `${m.display_name} (${m.id})`
-                      : m.id;
-                  return (
-                    <option key={m.id} value={m.id} title={m.id}>
-                      {label}
-                    </option>
-                  );
-                })}
-                <option value={CUSTOM_MODEL_VALUE}>Custom model ID...</option>
-              </>
-            )}
-          </select>
+              </select>
 
-          <button
-            type="button"
-            onClick={handleRefreshClick}
-            disabled={isLoadingModels || !canRefresh}
-            title="Refresh live models from provider API"
-            aria-label="Refresh Models"
-            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-[34px] sm:min-w-[34px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-          >
-            <RefreshCw className={`h-4 w-4 sm:h-3.5 sm:w-3.5 ${isLoadingModels ? 'animate-spin' : ''}`} />
-          </button>
+              <button
+                type="button"
+                onClick={handleRefreshClick}
+                disabled={isLoadingModels || !canRefresh}
+                title="Refresh live models from provider API"
+                aria-label="Refresh Models"
+                className="inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 transition hover:bg-zinc-50 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+              >
+                <RefreshCw className={`h-4 w-4 ${isLoadingModels ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+          </div>
         </div>
 
         {savedSetting && (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 dark:border-zinc-800/80 dark:bg-zinc-900/70">
             {savedSetting.needs_resave ? (
               <span
-                className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-800 dark:text-amber-300"
                 title="Stored encrypted key could not be decrypted. Paste and save your API key again."
               >
-                <AlertTriangle className="h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" />
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                 Saved key expired — paste &amp; save again
               </span>
             ) : (
               <span
-                className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 dark:text-teal-400"
                 title={`Encrypted per-account storage on server • Model: ${savedSetting.model_name}`}
               >
-                <CheckCircle2 className="h-3 w-3 shrink-0" />
-                Saved · {savedSetting.masked_key}
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                Saved · <span className="font-mono text-[11px]">{savedSetting.masked_key}</span>
               </span>
             )}
 
             {confirmDelete ? (
-              <div className="inline-flex items-center gap-1">
+              <div className="inline-flex items-center gap-1.5">
                 <button
                   type="button"
                   disabled={isDeletingKey}
                   onClick={() => void handleDeleteSavedKey()}
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-md bg-red-600 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-60 sm:min-h-[28px]"
+                  className="inline-flex min-h-[30px] items-center gap-1 rounded-md bg-red-600 px-2.5 text-[11px] font-medium text-white hover:bg-red-700 disabled:opacity-60"
                 >
                   {isDeletingKey && <Loader2 className="h-3 w-3 animate-spin" />}
                   Confirm
@@ -370,7 +382,7 @@ export default function ApiKeyBar({
                 <button
                   type="button"
                   onClick={() => setConfirmDelete(false)}
-                  className="inline-flex min-h-[36px] items-center rounded-md border border-slate-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 sm:min-h-[28px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  className="inline-flex min-h-[30px] items-center rounded-md border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
                 >
                   Cancel
                 </button>
@@ -381,7 +393,7 @@ export default function ApiKeyBar({
                 onClick={() => setConfirmDelete(true)}
                 aria-label={`Remove saved ${provider} API key`}
                 title="Remove saved key"
-                className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-red-600 hover:border-red-300 hover:bg-red-50 sm:min-h-[28px] dark:border-slate-700 dark:bg-slate-800 dark:text-red-400 dark:hover:border-red-800 dark:hover:bg-red-950/40"
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-600 transition hover:border-red-300 hover:bg-red-50 hover:text-red-700 dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:border-red-500/40 dark:hover:bg-red-500/10 dark:hover:text-red-400"
               >
                 <Trash2 className="h-3 w-3" />
                 <span>Remove</span>
@@ -392,7 +404,7 @@ export default function ApiKeyBar({
       </div>
 
       {(showingCustom || provider === 'openrouter') && (
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           {showingCustom && (
             <div className={`flex gap-1.5 ${provider === 'openrouter' ? '' : 'sm:col-span-2'}`}>
               <input
@@ -408,14 +420,14 @@ export default function ApiKeyBar({
                   }
                 }}
                 placeholder="Enter exact API model ID"
-                className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[34px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                className="min-h-[38px] min-w-0 flex-1 rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-1.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
               />
               {hasSavedKeyForProvider && (
                 <button
                   type="button"
                   onClick={handleCustomModelApply}
                   disabled={!modelName.trim()}
-                  className="min-h-[44px] shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 sm:min-h-[34px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  className="min-h-[38px] shrink-0 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
                 >
                   Save
                 </button>
@@ -429,7 +441,7 @@ export default function ApiKeyBar({
               value={baseUrl}
               onChange={(e) => onBaseUrlChange(e.target.value)}
               placeholder={OPENROUTER_DEFAULT_BASE_URL}
-              className={`min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[34px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 ${
+              className={`min-h-[38px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-1.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900 ${
                 showingCustom ? '' : 'sm:col-span-2'
               }`}
             />
@@ -437,33 +449,38 @@ export default function ApiKeyBar({
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="flex flex-col gap-2 min-[420px]:flex-row min-[420px]:items-center">
-        <div className="relative min-w-0 flex-1">
-          <KeyRound className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            type={showKey ? 'text' : 'password'}
-            name="api_key"
-            autoComplete="off"
-            value={apiKeyInput}
-            onChange={(e) => setApiKeyInput(e.target.value)}
-            placeholder="Paste API Key (saved encrypted on server)"
-            className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white py-2 pl-8 pr-10 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[40px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
-          />
-          <button
-            type="button"
-            onClick={() => setShowKey((prev) => !prev)}
-            aria-label={showKey ? 'Hide API key' : 'Show API key'}
-            className="absolute right-1 top-1/2 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
-          >
-            {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-          </button>
+      <form onSubmit={handleSubmit} className="space-y-2.5">
+        <div>
+          <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+            API Key
+          </label>
+          <div className="relative">
+            <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400 dark:text-zinc-500" />
+            <input
+              type={showKey ? 'text' : 'password'}
+              name="api_key"
+              autoComplete="off"
+              value={apiKeyInput}
+              onChange={(e) => setApiKeyInput(e.target.value)}
+              placeholder="Paste API Key (saved encrypted on server)"
+              className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 py-2 pl-9 pr-10 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
+            />
+            <button
+              type="button"
+              onClick={() => setShowKey((prev) => !prev)}
+              aria-label={showKey ? 'Hide API key' : 'Show API key'}
+              className="absolute right-1 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+            >
+              {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 min-[420px]:flex min-[420px]:shrink-0">
+        <div className="flex gap-2">
           <button
             type="submit"
             disabled={isSaving || apiKeyInput.trim().length === 0}
-            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-slate-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[40px] dark:bg-slate-700 dark:hover:bg-slate-600"
+            className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-teal-500 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             Save Key
@@ -473,7 +490,7 @@ export default function ApiKeyBar({
             type="button"
             onClick={handleTestClick}
             disabled={isTesting || (!savedSetting && apiKeyInput.trim().length === 0)}
-            className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[40px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-4 py-2 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
           >
             {isTesting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             Test

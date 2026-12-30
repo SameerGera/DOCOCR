@@ -106,16 +106,16 @@ export default function AuthScreen({
   };
 
   return (
-    <div className="relative flex min-h-dvh flex-col justify-center bg-slate-100 px-4 py-8 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="relative flex min-h-dvh flex-col justify-center bg-zinc-50 px-4 py-8 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
       <div className="absolute right-4 top-4">
         <button
           type="button"
           onClick={onCycleTheme}
           aria-label={`Theme: ${themeLabel}. Click to switch.`}
           title={`Theme: ${themeLabel}`}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
         >
-          <ThemeIcon className="h-4 w-4" />
+          <ThemeIcon className="h-3.5 w-3.5" />
           <span>{themeLabel}</span>
         </button>
       </div>
@@ -124,9 +124,9 @@ export default function AuthScreen({
         {persistenceIssues.length > 0 && (
           <div
             role="alert"
-            className="space-y-1.5 rounded-xl border border-red-300 bg-red-50 p-3 text-left text-xs text-red-900 shadow-xs dark:border-red-800 dark:bg-red-950/70 dark:text-red-200"
+            className="space-y-1.5 rounded-xl border border-red-200 bg-red-50 p-3 text-left text-xs text-red-900 dark:border-red-500/25 dark:bg-red-500/10 dark:text-red-200"
           >
-            <div className="flex items-center gap-1.5 font-bold">
+            <div className="flex items-center gap-1.5 font-semibold">
               <AlertCircle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
               <span>Ephemeral Server Storage Warning</span>
             </div>
@@ -138,35 +138,35 @@ export default function AuthScreen({
           </div>
         )}
 
-        <div className="flex flex-col items-center gap-2 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#1e823b] text-white shadow-sm">
-            <ScanLine className="h-6 w-6" />
+        <div className="flex flex-col items-center gap-2.5 text-center">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-teal-600 text-white shadow-sm">
+            <ScanLine className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-              Prescription Scanner &amp; Digitizer
+            <h1 className="text-lg font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+              Rx Digitizer
             </h1>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
               Sign in to access your private prescriptions &amp; API keys
             </p>
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm min-[400px]:p-5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="rounded-xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800/80 dark:bg-[#111113]">
           <div
             role="tablist"
             aria-label="Authentication Mode"
-            className="mb-5 grid grid-cols-2 rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-slate-800/70"
+            className="mb-5 grid grid-cols-2 rounded-lg border border-zinc-200 bg-zinc-100 p-1 dark:border-zinc-800 dark:bg-zinc-900"
           >
             <button
               type="button"
               role="tab"
               aria-selected={mode === 'login'}
               onClick={() => switchMode('login')}
-              className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-xs font-bold transition ${
+              className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs font-medium transition ${
                 mode === 'login'
-                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+                  : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
               }`}
             >
               <LogIn className="h-3.5 w-3.5 shrink-0" />
@@ -178,10 +178,10 @@ export default function AuthScreen({
               role="tab"
               aria-selected={mode === 'register'}
               onClick={() => switchMode('register')}
-              className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-xs font-bold transition ${
+              className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs font-medium transition ${
                 mode === 'register'
-                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+                  : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
               }`}
             >
               <UserPlus className="h-3.5 w-3.5 shrink-0" />
@@ -193,7 +193,7 @@ export default function AuthScreen({
             <div>
               <label
                 htmlFor="auth-username"
-                className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
               >
                 Username
               </label>
@@ -210,7 +210,7 @@ export default function AuthScreen({
                   if (error) setError(null);
                 }}
                 placeholder="e.g. dr.sharma"
-                className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
               />
             </div>
 
@@ -218,9 +218,9 @@ export default function AuthScreen({
               <div>
                 <label
                   htmlFor="auth-display-name"
-                  className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                  className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
                 >
-                  Display Name <span className="font-normal text-slate-400">(Optional)</span>
+                  Display Name <span className="font-normal normal-case text-zinc-400 dark:text-zinc-500">(optional)</span>
                 </label>
                 <input
                   id="auth-display-name"
@@ -229,7 +229,7 @@ export default function AuthScreen({
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="e.g. Dr. Sharma"
-                  className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                  className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
                 />
               </div>
             )}
@@ -237,7 +237,7 @@ export default function AuthScreen({
             <div>
               <label
                 htmlFor="auth-password"
-                className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
               >
                 Password
               </label>
@@ -252,13 +252,13 @@ export default function AuthScreen({
                     if (error) setError(null);
                   }}
                   placeholder={mode === 'register' ? 'Minimum 8 characters' : 'Enter password'}
-                  className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white py-2 pl-3 pr-11 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                  className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 py-2 pl-3 pr-11 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-1 top-1/2 inline-flex min-h-[36px] min-w-[36px] -translate-y-1/2 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                  className="absolute right-1 top-1/2 inline-flex min-h-[34px] min-w-[34px] -translate-y-1/2 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                 >
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
@@ -269,7 +269,7 @@ export default function AuthScreen({
               <div>
                 <label
                   htmlFor="auth-confirm-password"
-                  className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                  className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
                 >
                   Confirm Password
                 </label>
@@ -283,7 +283,7 @@ export default function AuthScreen({
                     if (error) setError(null);
                   }}
                   placeholder="Re-enter password"
-                  className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                  className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
                 />
               </div>
             )}
@@ -292,7 +292,7 @@ export default function AuthScreen({
               <div>
                 <label
                   htmlFor="auth-invite-code"
-                  className="mb-1 flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                  className="mb-1 flex items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
                 >
                   <KeyRound className="h-3 w-3" />
                   <span>Invite Code</span>
@@ -307,7 +307,7 @@ export default function AuthScreen({
                     if (error) setError(null);
                   }}
                   placeholder="Enter clinic invite code"
-                  className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                  className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
                 />
               </div>
             )}
@@ -315,7 +315,7 @@ export default function AuthScreen({
             {error && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300"
+                className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800 dark:border-red-500/25 dark:bg-red-500/10 dark:text-red-300"
               >
                 <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{error}</span>
@@ -325,7 +325,7 @@ export default function AuthScreen({
             <button
               type="submit"
               disabled={isSubmitting}
-              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#1e823b] px-4 py-2.5 text-sm font-bold text-white transition hover:bg-[#17692f] disabled:cursor-not-allowed disabled:opacity-70"
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-teal-500 disabled:cursor-not-allowed disabled:opacity-70"
             >
               {mode === 'login' ? (
                 <>
@@ -342,7 +342,7 @@ export default function AuthScreen({
           </form>
         </div>
 
-        <p className="text-center text-[11px] text-slate-500 dark:text-slate-400">
+        <p className="text-center text-[11px] text-zinc-500 dark:text-zinc-500">
           Your session uses a secure HttpOnly cookie. Patient records &amp; LLM keys are strictly isolated per account.
         </p>
       </div>

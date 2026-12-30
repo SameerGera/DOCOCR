@@ -7,6 +7,14 @@
     -webkit-overflow-scrolling: touch;
     overscroll-behavior-y: contain;
     overflow-x: clip;
+    background-color: #fafafa;
+    color: #18181b;
+  }
+
+  html.dark,
+  html.dark body {
+    background-color: #09090b;
+    color: #f4f4f5;
   }
 
   button,

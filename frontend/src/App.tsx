@@ -28,6 +28,7 @@ import {
   RotateCcw,
   Save,
   ScanLine,
+  Settings2,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -133,6 +134,23 @@ function readInitialSkipSundays(): boolean {
   }
 }
 
+function formatShortModelName(rawModel: string): string {
+  const cleaned = rawModel.trim();
+  if (!cleaned) {
+    return '';
+  }
+  const leaf = cleaned.includes('/') ? cleaned.split('/').pop() ?? cleaned : cleaned;
+  return leaf
+    .split('-')
+    .map((part) => {
+      const lower = part.toLowerCase();
+      if (lower === 'gpt') return 'GPT';
+      if (/^\d/.test(part)) return part;
+      return part.charAt(0).toUpperCase() + part.slice(1);
+    })
+    .join(' ');
+}
+
 function vibrateLight(): void {
   try {
     navigator.vibrate?.(10);
@@ -205,8 +223,11 @@ export default function App() {
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [isChangingPassword, setIsChangingPassword] = useState(false);
 
-  // Top-level navigation tab
+  // Top-level navigation tab & menus
   const [activeTab, setActiveTab] = useState<AppTab>('editor');
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const [patientCount, setPatientCount] = useState<number>(0);
   const [recordsRefreshKey, setRecordsRefreshKey] = useState<number>(0);
   const [recordsInitialKey, setRecordsInitialKey] = useState<string | null>(null);
@@ -225,10 +246,8 @@ export default function App() {
   const [scanFile, setScanFile] = useState<File | null>(null);
   const [thumbnailUrl, setThumbnailUrl] = useState<string>('');
   const [useRearCamera, setUseRearCamera] = useState(true);
-  const [readMode, setReadMode] = useState<'fast' | 'deep'>('fast');
   const [lastScanTiming, setLastScanTiming] = useState<{
     totalMs: number;
-    readMode: 'fast' | 'deep';
     trace?: string;
     requestId?: string;
   } | null>(null);
@@ -322,6 +341,8 @@ export default function App() {
   const clearSessionState = useCallback(() => {
     setCurrentUser(null);
     setActiveTab('editor');
+    setAiModalOpen(false);
+    setAccountMenuOpen(false);
     setPatientCount(0);
     setRecordsInitialKey(null);
     setPhoneMatch(null);
@@ -758,6 +779,31 @@ export default function App() {
     };
   }, [prescription.patient.phone, currentUser, activeTab, isScanning]);
 
+  // Close account menu on outside click & close modals on Escape
+  useEffect(() => {
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        accountMenuOpen &&
+        accountMenuRef.current &&
+        !accountMenuRef.current.contains(event.target as Node)
+      ) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setAccountMenuOpen(false);
+        setAiModalOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [accountMenuOpen]);
+
   const savedSettingForProvider = savedProviders.find((entry) => entry.provider === provider);
 
   const handleProviderChange = (nextProvider: ProviderType) => {
@@ -838,7 +884,7 @@ export default function App() {
   };
 
   const runExtraction = useCallback(
-    async (file: File, modeOverride?: 'fast' | 'deep') => {
+    async (file: File) => {
       if (isScanningRef.current) {
         return;
       }
@@ -848,11 +894,6 @@ export default function App() {
       ) {
         showToast('error', 'Please select a valid prescription image file.');
         return;
-      }
-
-      const activeMode = modeOverride ?? readMode;
-      if (modeOverride && modeOverride !== readMode) {
-        setReadMode(modeOverride);
       }
 
       isScanningRef.current = true;
@@ -866,19 +907,18 @@ export default function App() {
 
       const startedAt = performance.now();
       try {
-        const compressedFile = await compressPrescriptionImage(file, activeMode);
+        const compressedFile = await compressPrescriptionImage(file, 'deep');
         setScanStage(2);
         const { data: extracted, meta } = await extractPrescription(compressedFile, {
           provider,
           model_name: modelName.trim() || undefined,
           base_url:
             provider === 'openrouter' ? baseUrl.trim() || OPENROUTER_DEFAULT_BASE_URL : undefined,
-          read_mode: activeMode,
+          read_mode: 'deep',
         });
         const totalMs = Math.max(0, Math.round(performance.now() - startedAt));
         setLastScanTiming({
           totalMs,
-          readMode: meta.readMode ?? activeMode,
           trace: meta.trace,
           requestId: meta.requestId,
         });
@@ -929,7 +969,7 @@ export default function App() {
           retryable
             ? () => {
                 dismissToast();
-                void runExtraction(file, activeMode);
+                void runExtraction(file);
               }
             : undefined
         );
@@ -938,7 +978,7 @@ export default function App() {
         setIsScanning(false);
       }
     },
-    [provider, modelName, baseUrl, readMode, showToast, dismissToast, syncedTodayStr, skipSundays]
+    [provider, modelName, baseUrl, showToast, dismissToast, syncedTodayStr, skipSundays]
   );
 
   const handleRescanRotated = useCallback(
@@ -1566,79 +1606,79 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className="flex min-h-dvh flex-col items-center justify-center gap-3 bg-slate-100 text-slate-700 dark:bg-slate-950 dark:text-slate-300">
-        <div className="flex h-11 w-11 animate-pulse items-center justify-center rounded-2xl bg-[#1e823b] text-white shadow-sm">
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-3 bg-zinc-50 text-zinc-600 dark:bg-zinc-950 dark:text-zinc-400">
+        <div className="flex h-10 w-10 animate-pulse items-center justify-center rounded-xl bg-teal-600 text-white shadow-sm">
           <ScanLine className="h-5 w-5" />
         </div>
-        <p className="text-xs font-semibold">Checking session...</p>
+        <p className="text-xs font-medium">Checking session...</p>
       </div>
     );
   }
 
   if (healthStatus && !healthStatus.ready) {
     return (
-      <div className="flex min-h-dvh flex-col items-center justify-center bg-slate-100 px-4 py-8 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-        <div className="w-full max-w-md space-y-4 rounded-2xl border border-red-300 bg-white p-6 shadow-lg dark:border-red-800 dark:bg-slate-900">
+      <div className="flex min-h-dvh flex-col items-center justify-center bg-zinc-50 px-4 py-8 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+        <div className="w-full max-w-md space-y-4 rounded-xl border border-red-200 bg-white p-6 shadow-lg dark:border-red-500/30 dark:bg-[#111113]">
           <div className="flex items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-600 text-white">
               <AlertTriangle className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-base font-bold text-slate-900 dark:text-slate-100">
+              <h1 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
                 Deployment Blocked — Missing Required Server Setup
               </h1>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
                 Production refuses to fall back to temporary storage so patient records &amp; accounts are never lost.
               </p>
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-800/60">
-              <div className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+            <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                 Environment
               </div>
-              <div className="font-bold capitalize text-slate-900 dark:text-slate-100">
+              <div className="font-semibold capitalize text-zinc-900 dark:text-zinc-100">
                 {healthStatus.environment}
               </div>
             </div>
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-800/60">
-              <div className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+            <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                 Database Mode
               </div>
               <div
-                className={`font-bold capitalize ${
+                className={`font-semibold capitalize ${
                   healthStatus.db_mode === 'unconfigured'
                     ? 'text-red-600 dark:text-red-400'
-                    : 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-teal-700 dark:text-teal-400'
                 }`}
               >
                 {healthStatus.db_mode}
               </div>
             </div>
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-800/60">
-              <div className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+            <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                 DB Ready
               </div>
               <div
-                className={`font-bold ${
+                className={`font-semibold ${
                   healthStatus.db_ready
-                    ? 'text-emerald-700 dark:text-emerald-400'
+                    ? 'text-teal-700 dark:text-teal-400'
                     : 'text-red-600 dark:text-red-400'
                 }`}
               >
                 {healthStatus.db_ready ? 'Connected' : 'Disconnected'}
               </div>
             </div>
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-800/60">
-              <div className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+            <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                 Encryption Key
               </div>
               <div
-                className={`font-bold capitalize ${
+                className={`font-semibold capitalize ${
                   healthStatus.fernet_source === 'missing'
                     ? 'text-red-600 dark:text-red-400'
-                    : 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-teal-700 dark:text-teal-400'
                 }`}
               >
                 {healthStatus.fernet_source}
@@ -1647,8 +1687,8 @@ export default function App() {
           </div>
 
           {healthStatus.missing_requirements.length > 0 && (
-            <div className="space-y-1.5 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-900 dark:border-red-900 dark:bg-red-950/60 dark:text-red-200">
-              <div className="font-bold">Missing Requirements:</div>
+            <div className="space-y-1.5 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-900 dark:border-red-500/25 dark:bg-red-500/10 dark:text-red-200">
+              <div className="font-semibold">Missing Requirements:</div>
               <ul className="list-disc space-y-1 pl-4 font-mono text-[11px]">
                 {healthStatus.missing_requirements.map((item, idx) => (
                   <li key={idx}>{item}</li>
@@ -1658,20 +1698,20 @@ export default function App() {
           )}
 
           {healthStatus.db_error && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
-              <span className="font-bold">Database Error: </span>
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200">
+              <span className="font-semibold">Database Error: </span>
               <span className="font-mono text-[11px]">{healthStatus.db_error}</span>
             </div>
           )}
 
-          <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-            Add these in <span className="font-semibold">Vercel → Project Settings → Environment Variables (Production)</span>, then <span className="font-semibold">Redeploy</span>.
+          <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+            Add these in <span className="font-medium text-zinc-900 dark:text-zinc-200">Vercel → Project Settings → Environment Variables (Production)</span>, then <span className="font-medium text-zinc-900 dark:text-zinc-200">Redeploy</span>.
           </p>
 
           <button
             type="button"
             onClick={() => void runBootCheck()}
-            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#0d6efd] px-4 text-sm font-bold text-white transition hover:bg-[#0b5ed7]"
+            className="inline-flex min-h-[42px] w-full items-center justify-center rounded-lg bg-teal-600 px-4 text-sm font-medium text-white transition hover:bg-teal-500"
           >
             Retry Connection
           </button>
@@ -1682,17 +1722,17 @@ export default function App() {
 
   if (bootError && !currentUser) {
     return (
-      <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-slate-100 px-4 text-center text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-        <div className="w-full max-w-sm space-y-3 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-zinc-50 px-4 text-center text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+        <div className="w-full max-w-sm space-y-3 rounded-xl border border-zinc-200 bg-white p-6 shadow-xs dark:border-zinc-800/80 dark:bg-[#111113]">
           <AlertCircle className="mx-auto h-8 w-8 text-amber-500" />
-          <h1 className="text-base font-bold">Connection issue</h1>
-          <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+          <h1 className="text-base font-semibold">Connection issue</h1>
+          <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
             {bootError}
           </p>
           <button
             type="button"
             onClick={() => void runBootCheck()}
-            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#0d6efd] px-4 text-sm font-bold text-white hover:bg-[#0b5ed7]"
+            className="inline-flex min-h-[42px] w-full items-center justify-center rounded-lg bg-teal-600 px-4 text-sm font-medium text-white transition hover:bg-teal-500"
           >
             Retry
           </button>
@@ -1713,21 +1753,25 @@ export default function App() {
   }
 
   const accountLabel = currentUser.display_name?.trim() || `@${currentUser.username}`;
+  const hasActiveValidKey = Boolean(savedSettingForProvider && !savedSettingForProvider.needs_resave);
+  const aiPillLabel = hasActiveValidKey
+    ? formatShortModelName(modelName || savedSettingForProvider?.model_name || provider)
+    : 'Configure AI';
 
   return (
     <>
-      <div className="min-h-dvh bg-slate-100 px-3 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-3 text-slate-900 min-[680px]:pb-6 min-[680px]:pt-4 dark:bg-slate-950 dark:text-slate-100 print:hidden">
+      <div className="min-h-dvh bg-zinc-50 px-3 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-3 text-zinc-900 min-[680px]:px-5 min-[680px]:pb-8 min-[680px]:pt-4 dark:bg-zinc-950 dark:text-zinc-100 print:hidden">
         {/* Compact Mobile Top Bar (< 680px: phones & Z Fold cover screen) */}
         <header className="mx-auto mb-3 flex max-w-xl items-center justify-between gap-2 min-[680px]:hidden">
           <div className="flex min-w-0 items-center gap-2">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1e823b] text-white shadow-xs">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-600 text-white">
               <ScanLine className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <div className="truncate text-sm font-bold leading-tight text-slate-900 dark:text-slate-100">
-                Rx Scanner
+              <div className="truncate text-sm font-semibold leading-tight text-zinc-900 dark:text-zinc-100">
+                Rx Digitizer
               </div>
-              <div className="truncate text-[10px] font-medium text-slate-500 dark:text-slate-400">
+              <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
                 {accountLabel}
               </div>
             </div>
@@ -1736,31 +1780,33 @@ export default function App() {
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setCorrectionsModalOpen(true)}
-              aria-label="OCR spelling memory"
-              title="OCR Spelling Memory"
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-slate-200 bg-white text-violet-700 dark:border-slate-800 dark:bg-slate-900 dark:text-violet-400"
+              onClick={() => setAiModalOpen(true)}
+              aria-label="Configure AI provider and API key"
+              title={`AI Settings (${aiPillLabel})`}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
             >
-              <BookMarked className="h-4 w-4" />
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  hasActiveValidKey ? 'bg-teal-500' : 'bg-amber-500'
+                }`}
+              />
+              <Settings2 className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
-              onClick={() => {
-                setPasswordError(null);
-                setPasswordModalOpen(true);
-              }}
-              aria-label="Change password"
-              title="Change password"
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+              onClick={() => setCorrectionsModalOpen(true)}
+              aria-label="OCR spelling memory"
+              title="OCR Spelling Memory"
+              className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
             >
-              <KeyRound className="h-4 w-4" />
+              <BookMarked className="h-4 w-4" />
             </button>
             <button
               type="button"
               onClick={cycleTheme}
               aria-label={`Theme: ${themeLabel}. Tap to switch.`}
               title={`Theme: ${themeLabel}`}
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+              className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
             >
               <ThemeIcon className="h-4 w-4" />
             </button>
@@ -1769,110 +1815,94 @@ export default function App() {
               onClick={() => void handleLogout()}
               aria-label="Log out"
               title="Log out"
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-slate-200 bg-white text-red-600 dark:border-slate-800 dark:bg-slate-900 dark:text-red-400"
+              className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-500 hover:text-red-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:text-red-400"
             >
               <LogOut className="h-4 w-4" />
             </button>
           </div>
         </header>
 
-        {/* Z Fold Unfolded / Tablet / Desktop Top App Bar & Segmented Switcher */}
-        <header className="mx-auto mb-4 hidden max-w-6xl items-center justify-between gap-3 min-[680px]:flex">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1e823b] text-white shadow-xs">
-              <ScanLine className="h-5 w-5" />
+        {/* Streamlined Single-Row Desktop / Tablet / Z Fold Unfolded Navbar */}
+        <header className="mx-auto mb-5 hidden max-w-6xl items-center justify-between gap-4 border-b border-zinc-200/80 pb-3 min-[680px]:flex dark:border-zinc-800/80">
+          {/* Left: Minimal Brand Mark */}
+          <div className="flex shrink-0 items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-600 text-white">
+              <ScanLine className="h-4 w-4" />
             </div>
-            <div className="min-w-0">
-              <h1 className="truncate text-sm font-bold leading-tight text-slate-900 dark:text-slate-100">
-                <span className="lg:hidden">Rx Scanner</span>
-                <span className="hidden lg:inline">Prescription Scanner &amp; Digitizer</span>
-              </h1>
-              <p className="hidden text-[11px] text-slate-500 lg:block dark:text-slate-400">
-                Handwritten Rx OCR • Patient History • Clean Print
-              </p>
-            </div>
+            <h1 className="text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+              Rx Digitizer
+            </h1>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5 lg:gap-2">
-            <div
-              role="tablist"
-              aria-label="Workspace View"
-              className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+          {/* Center: Clean Segmented Tab Control */}
+          <nav
+            role="tablist"
+            aria-label="Workspace View"
+            className="inline-flex items-center rounded-lg border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-800 dark:bg-zinc-900"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'editor'}
+              onClick={() => setActiveTab('editor')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition ${
+                activeTab === 'editor'
+                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-white'
+                  : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+              }`}
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'editor'}
-                onClick={() => setActiveTab('editor')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold transition ${
-                  activeTab === 'editor'
-                    ? 'bg-slate-900 text-white shadow-xs dark:bg-slate-100 dark:text-slate-900'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
-                }`}
-              >
-                <ScanLine className="h-3.5 w-3.5" />
-                <span>New / Editor</span>
-              </button>
+              <ScanLine className="h-3.5 w-3.5" />
+              <span>Editor</span>
+            </button>
 
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'records'}
-                onClick={() => {
-                  setActiveTab('records');
-                  bumpRecords();
-                }}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold transition ${
-                  activeTab === 'records'
-                    ? 'bg-slate-900 text-white shadow-xs dark:bg-slate-100 dark:text-slate-900'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
-                }`}
-              >
-                <Users className="h-3.5 w-3.5" />
-                <span>Past Records</span>
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
-                    activeTab === 'records'
-                      ? 'bg-white/20 text-white dark:bg-slate-900/20 dark:text-slate-900'
-                      : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                  }`}
-                >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'records'}
+              onClick={() => {
+                setActiveTab('records');
+                bumpRecords();
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition ${
+                activeTab === 'records'
+                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-white'
+                  : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              <span>Records</span>
+              {patientCount > 0 && (
+                <span className="rounded-full bg-zinc-200/80 px-1.5 py-0.5 text-[10px] font-medium leading-none tabular-nums text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
                   {patientCount}
                 </span>
-              </button>
-            </div>
+              )}
+            </button>
 
             <button
               type="button"
               onClick={() => setCorrectionsModalOpen(true)}
-              aria-label="OCR spelling memory"
-              title="OCR Spelling Memory"
-              className="inline-flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-violet-700 shadow-xs transition hover:bg-violet-50 dark:border-slate-800 dark:bg-slate-900 dark:text-violet-400 dark:hover:bg-violet-950/40"
+              className="inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium text-zinc-500 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
             >
               <BookMarked className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">Memory</span>
+              <span>Memory</span>
             </button>
+          </nav>
 
-            <span
-              title={`Signed in as @${currentUser.username}`}
-              className="inline-flex h-9 max-w-[120px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-xs lg:max-w-[160px] lg:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
-            >
-              <User className="h-3.5 w-3.5 shrink-0 text-[#1e823b] dark:text-emerald-400" />
-              <span className="truncate">{accountLabel}</span>
-            </span>
-
+          {/* Right: Compact AI Status Pill + Theme Icon + Account Dropdown */}
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              onClick={() => {
-                setPasswordError(null);
-                setPasswordModalOpen(true);
-              }}
-              aria-label="Change password"
-              title="Change password"
-              className="inline-flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              onClick={() => setAiModalOpen(true)}
+              title="Configure AI provider, model & API key"
+              className="inline-flex h-8 max-w-[200px] items-center gap-2 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
-              <KeyRound className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">Password</span>
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  hasActiveValidKey ? 'bg-teal-500' : 'bg-amber-500'
+                }`}
+              />
+              <span className="truncate">{aiPillLabel}</span>
+              <Settings2 className="h-3.5 w-3.5 shrink-0 text-zinc-400 dark:text-zinc-500" />
             </button>
 
             <button
@@ -1880,22 +1910,63 @@ export default function App() {
               onClick={cycleTheme}
               aria-label={`Theme: ${themeLabel}. Click to switch.`}
               title={`Theme: ${themeLabel}`}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 lg:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 transition hover:bg-zinc-50 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             >
               <ThemeIcon className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">{themeLabel}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              aria-label="Log out"
-              title="Log out"
-              className="inline-flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-red-600 shadow-xs transition hover:bg-red-50 lg:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">Log Out</span>
-            </button>
+            <div ref={accountMenuRef} className="relative">
+              <button
+                type="button"
+                aria-expanded={accountMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setAccountMenuOpen((prev) => !prev)}
+                className="inline-flex h-8 max-w-[165px] items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <User className="h-3.5 w-3.5 shrink-0 text-zinc-400 dark:text-zinc-500" />
+                <span className="truncate">{accountLabel}</span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400 dark:text-zinc-500" />
+              </button>
+
+              {accountMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-10 z-50 w-48 overflow-hidden rounded-xl border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-800 dark:bg-[#111113]"
+                >
+                  <div className="border-b border-zinc-100 px-3 py-2 text-[11px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                    Signed in as{' '}
+                    <span className="font-medium text-zinc-900 dark:text-zinc-200">
+                      @{currentUser.username}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      setPasswordError(null);
+                      setPasswordModalOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-zinc-400" />
+                    <span>Change Password</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      void handleLogout();
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>Log Out</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
@@ -1915,14 +1986,14 @@ export default function App() {
               }}
               className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg transition-opacity ${
                 toast.kind === 'success'
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/90 dark:text-emerald-200'
+                  ? 'border-teal-200 bg-white text-zinc-900 dark:border-teal-500/30 dark:bg-[#111113] dark:text-zinc-100'
                   : toast.kind === 'error'
-                  ? 'border-red-200 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950/90 dark:text-red-200'
-                  : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/90 dark:text-amber-200'
+                  ? 'border-red-200 bg-white text-zinc-900 dark:border-red-500/30 dark:bg-[#111113] dark:text-zinc-100'
+                  : 'border-amber-200 bg-white text-zinc-900 dark:border-amber-500/30 dark:bg-[#111113] dark:text-zinc-100'
               }`}
             >
               {toast.kind === 'success' ? (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
               ) : toast.kind === 'error' ? (
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
               ) : (
@@ -1936,7 +2007,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={toast.onRetry}
-                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1 text-xs font-bold text-white shadow-xs transition hover:bg-red-700 dark:bg-red-500 dark:hover:bg-red-600"
+                    className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-teal-500"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span>Retry</span>
@@ -1947,7 +2018,7 @@ export default function App() {
                 type="button"
                 onClick={dismissToast}
                 aria-label="Dismiss notification"
-                className="inline-flex min-h-[28px] min-w-[28px] shrink-0 items-center justify-center rounded p-0.5 opacity-60 hover:opacity-100"
+                className="inline-flex min-h-[26px] min-w-[26px] shrink-0 items-center justify-center rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -1961,8 +2032,8 @@ export default function App() {
             data-fold-split={scanFile ? 'true' : undefined}
             className={
               scanFile
-                ? 'mx-auto max-w-6xl items-start min-[680px]:grid min-[680px]:grid-cols-12 min-[680px]:gap-6'
-                : 'mx-auto max-w-xl'
+                ? 'mx-auto max-w-6xl items-start min-[680px]:grid min-[680px]:grid-cols-12 min-[680px]:gap-5'
+                : 'mx-auto max-w-2xl'
             }
           >
             {/* Z Fold Unfolded / Desktop Sticky Scan Viewer (Left Column) */}
@@ -1987,56 +2058,54 @@ export default function App() {
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
-              className={`space-y-5 rounded-2xl border bg-white p-3.5 shadow-sm transition min-[420px]:p-4 sm:p-5 dark:bg-slate-900 ${
+              className={`space-y-5 rounded-xl border bg-white p-4 transition sm:p-5 dark:bg-[#111113] ${
                 isDragging
-                  ? 'border-dashed border-blue-500 ring-4 ring-blue-100 dark:ring-blue-950'
-                  : 'border-slate-200 dark:border-slate-800'
+                  ? 'border-dashed border-teal-500 ring-2 ring-teal-500/20'
+                  : 'border-zinc-200 dark:border-zinc-800/80'
               } ${scanFile ? 'min-[680px]:col-span-7' : ''}`}
             >
               {/* Copied-to-New-Rx Safety Banner */}
               {copiedFromBanner && (
                 <div
                   role="status"
-                  className="flex items-start justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200"
+                  className="flex items-start justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2 text-xs font-medium text-teal-900 dark:border-teal-500/25 dark:bg-teal-500/10 dark:text-teal-200"
                 >
                   <div className="flex items-start gap-2">
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
                     <span>{copiedFromBanner}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setCopiedFromBanner(null)}
                     aria-label="Dismiss banner"
-                    className="inline-flex min-h-[28px] min-w-[28px] shrink-0 items-center justify-center rounded p-0.5 text-emerald-700 hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+                    className="inline-flex min-h-[24px] min-w-[24px] shrink-0 items-center justify-center rounded p-0.5 text-teal-700 hover:bg-teal-100 dark:text-teal-300 dark:hover:bg-teal-500/20"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
               )}
 
-              {/* Section 1 — API Configuration Bar */}
-              <ApiKeyBar
-                key={currentUser.id}
-                provider={provider}
-                modelName={modelName}
-                baseUrl={baseUrl}
-                savedSetting={savedSettingForProvider}
-                settingsLoaded={settingsLoaded}
-                isSaving={isSavingKey}
-                isTesting={isTestingKey}
-                onProviderChange={handleProviderChange}
-                onModelNameChange={setModelName}
-                onBaseUrlChange={setBaseUrl}
-                onSaveKey={handleSaveKey}
-                onTestKey={handleTestKey}
-                onSavedSettingUpdate={handleSavedSettingUpdate}
-                onSavedSettingDelete={handleSavedSettingDelete}
-                onNotifyError={(msg) => showToast('error', msg)}
-                onNotifySuccess={(msg) => showToast('success', msg)}
-              />
+              {/* Slim No-Key Setup Prompt (only shown when no working API key is saved) */}
+              {settingsLoaded && !hasActiveValidKey && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200">
+                  <span className="inline-flex items-center gap-2 font-medium">
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+                    {savedSettingForProvider?.needs_resave
+                      ? 'Saved API key expired — please re-save it to scan.'
+                      : 'No API key configured.'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAiModalOpen(true)}
+                    className="font-semibold text-teal-700 underline underline-offset-2 hover:text-teal-600 dark:text-teal-400 dark:hover:text-teal-300"
+                  >
+                    Configure AI Provider
+                  </button>
+                </div>
+              )}
 
-              {/* Section 2 — Primary Action Row */}
-              <section className="space-y-2">
+              {/* Primary Action Row */}
+              <section className="space-y-2.5">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -2046,7 +2115,7 @@ export default function App() {
                   className="hidden"
                 />
 
-                <div className="flex flex-col gap-2 min-[375px]:flex-row min-[375px]:gap-3">
+                <div className="flex flex-col gap-2 min-[375px]:flex-row min-[375px]:gap-2.5">
                   <button
                     type="button"
                     disabled={isScanning}
@@ -2055,16 +2124,16 @@ export default function App() {
                         fileInputRef.current?.click();
                       }
                     }}
-                    className="flex min-h-[48px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#1e823b] px-4 py-3 text-sm font-bold text-white transition hover:bg-[#17692f] disabled:cursor-not-allowed disabled:opacity-70"
+                    className="flex min-h-[44px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-teal-500 disabled:cursor-not-allowed disabled:opacity-70"
                   >
                     <Camera className="h-4 w-4 shrink-0" />
-                    <span>{isScanning ? 'SCANNING...' : 'SCAN PRESCRIPTION'}</span>
+                    <span>{isScanning ? 'Scanning...' : 'Scan Prescription'}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => triggerCleanPrint(false)}
-                    className="flex min-h-[48px] items-center justify-center gap-2 rounded-lg bg-[#0d6efd] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#0b5ed7]"
+                    className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-sm font-medium text-zinc-800 transition hover:bg-zinc-50 dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
                   >
                     <Printer className="h-4 w-4 shrink-0" />
                     <span>Print</span>
@@ -2075,125 +2144,67 @@ export default function App() {
                     onClick={() => setPrintModalOpen(true)}
                     aria-label="Print margins and letterhead calibration"
                     title="Margins & Letterhead Pad Calibration"
-                    className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-3 text-xs font-bold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
                   >
                     <SlidersHorizontal className="h-4 w-4 shrink-0" />
                     <span>Margins</span>
                   </button>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-2 select-none">
-                      <input
-                        type="checkbox"
-                        checked={useRearCamera}
-                        onChange={(e) => setUseRearCamera(e.target.checked)}
-                        className="h-4 w-4 rounded border-slate-300 text-[#1e823b] focus:ring-[#1e823b] dark:border-slate-600 dark:bg-slate-800"
-                      />
-                      <span>Use Rear Camera</span>
-                    </label>
-
-                    <div
-                      role="group"
-                      aria-label="Scan Read Mode"
-                      className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-800"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setReadMode('fast')}
-                        className={`min-h-[30px] rounded-md px-2.5 py-0.5 font-semibold transition ${
-                          readMode === 'fast'
-                            ? 'bg-white text-[#1e823b] shadow-xs dark:bg-slate-700 dark:text-emerald-300'
-                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        Fast
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setReadMode('deep')}
-                        className={`min-h-[30px] rounded-md px-2.5 py-0.5 font-semibold transition ${
-                          readMode === 'deep'
-                            ? 'bg-white text-[#0d6efd] shadow-xs dark:bg-slate-700 dark:text-blue-300'
-                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        Deep Read
-                      </button>
-                    </div>
-                  </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                  <label className="inline-flex min-h-[32px] cursor-pointer items-center gap-2 select-none">
+                    <input
+                      type="checkbox"
+                      checked={useRearCamera}
+                      onChange={(e) => setUseRearCamera(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-zinc-300 accent-teal-600 focus:ring-teal-500/30 dark:border-zinc-700 dark:bg-zinc-900"
+                    />
+                    <span>Use Rear Camera</span>
+                  </label>
 
                   {lastScanTiming ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        title={
-                          lastScanTiming.trace
-                            ? `${lastScanTiming.trace}${lastScanTiming.requestId ? ` (ref:${lastScanTiming.requestId})` : ''}`
-                            : undefined
-                        }
-                        className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
-                      >
-                        Scanned in {(lastScanTiming.totalMs / 1000).toFixed(1)}s ·{' '}
-                        {lastScanTiming.readMode === 'deep' ? 'Deep' : 'Fast'}
-                      </span>
-                      {scanFile && lastScanTiming.readMode === 'fast' && (
-                        <button
-                          type="button"
-                          disabled={isScanning}
-                          onClick={() => void runExtraction(scanFile, 'deep')}
-                          className="inline-flex min-h-[28px] items-center rounded-full border border-blue-300 bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-700 dark:bg-blue-950/50 dark:text-blue-300"
-                        >
-                          Re-scan in Deep Read
-                        </button>
-                      )}
-                    </div>
+                    <span
+                      title={
+                        lastScanTiming.trace
+                          ? `${lastScanTiming.trace}${lastScanTiming.requestId ? ` (ref:${lastScanTiming.requestId})` : ''}`
+                          : undefined
+                      }
+                      className="inline-flex items-center rounded-full border border-zinc-200 bg-zinc-100 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400"
+                    >
+                      Scanned in {(lastScanTiming.totalMs / 1000).toFixed(1)}s
+                    </span>
                   ) : (
-                    <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                    <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
                       Drag &amp; drop an image or press Ctrl+V / Cmd+V to paste
                     </span>
                   )}
                 </div>
               </section>
 
-              {/* Section 3 — Scan Progress, Mobile Scan Viewer & Review Banner */}
+              {/* Scan Progress, Mobile Scan Viewer & Review Banner */}
               {(isScanning || scanFile || showReviewBanner) && (
                 <section className="space-y-3">
                   {isScanning && (
-                    <div className="flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50/70 p-3 dark:border-blue-800 dark:bg-blue-950/40">
+                    <div className="flex items-center gap-3 rounded-lg border border-teal-200 bg-teal-50/60 p-3 dark:border-teal-500/25 dark:bg-teal-500/10">
                       {thumbnailUrl && (
                         <img
                           src={thumbnailUrl}
                           alt="Prescription preview"
-                          className="h-14 w-14 shrink-0 rounded-lg border border-blue-200 object-cover dark:border-blue-800"
+                          className="h-12 w-12 shrink-0 rounded-lg border border-teal-200 object-cover dark:border-teal-500/30"
                         />
                       )}
                       <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="text-xs font-semibold text-blue-900 dark:text-blue-200">
+                        <div className="text-xs font-medium text-teal-900 dark:text-teal-200">
                           {scanStage === 1
                             ? 'Optimizing prescription image...'
-                            : 'Deciphering doctor handwriting...'}
+                            : 'Reading doctor handwriting...'}
                         </div>
-                        <div className="h-2 w-full overflow-hidden rounded-full bg-blue-100 dark:bg-blue-900/60">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-teal-100 dark:bg-zinc-800">
                           <div
-                            className={`h-full rounded-full bg-[#0d6efd] transition-all duration-700 ${
+                            className={`h-full rounded-full bg-teal-600 transition-all duration-700 dark:bg-teal-500 ${
                               scanStage === 1 ? 'w-2/5 animate-pulse' : 'w-4/5 animate-pulse'
                             }`}
                           />
-                        </div>
-                        <div className="flex items-center gap-3 text-[10px] font-medium text-blue-700 dark:text-blue-300">
-                          <span className={scanStage >= 1 ? 'font-bold text-blue-900 dark:text-blue-100' : ''}>
-                            1. Optimize
-                          </span>
-                          <span
-                            className={
-                              scanStage >= 2
-                                ? 'font-bold text-blue-900 dark:text-blue-100'
-                                : 'opacity-60'
-                            }
-                          >
-                            2. Extract Rx
-                          </span>
                         </div>
                       </div>
                     </div>
@@ -2204,7 +2215,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setMobileViewerOpen((prev) => !prev)}
-                        className="flex min-h-[44px] w-full items-center justify-between rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                        className="flex min-h-[42px] w-full items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
                       >
                         <span>Inspect Original Scan (Zoom / Rotate)</span>
                         {mobileViewerOpen ? (
@@ -2228,54 +2239,43 @@ export default function App() {
                   {showReviewBanner && (
                     <div
                       role="alert"
-                      className="flex flex-wrap items-start justify-between gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+                      className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200"
                     >
-                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                        <div>
-                          <span className="font-bold">Verification Required: </span>
-                          {flaggedMedCount > 0 ? (
-                            <span>
-                              {flaggedMedCount} {flaggedMedCount === 1 ? 'item is' : 'items are'}{' '}
-                              flagged as hard to read and need verification against the original scan.
-                            </span>
-                          ) : (
-                            <span>
-                              Overall scan confidence is low. Please verify every field against the
-                              original scan.
-                            </span>
-                          )}
-                        </div>
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <div>
+                        <span className="font-semibold">Verification Required: </span>
+                        {flaggedMedCount > 0 ? (
+                          <span>
+                            {flaggedMedCount === 1
+                              ? '1 item is flagged as hard to read and needs verification against the original scan.'
+                              : `${flaggedMedCount} items are flagged as hard to read and need verification against the original scan.`}
+                          </span>
+                        ) : (
+                          <span>
+                            Overall scan confidence is low. Please verify every field against the
+                            original scan.
+                          </span>
+                        )}
                       </div>
-                      {scanFile && lastScanTiming?.readMode === 'fast' && (
-                        <button
-                          type="button"
-                          disabled={isScanning}
-                          onClick={() => void runExtraction(scanFile, 'deep')}
-                          className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg bg-[#0d6efd] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#0b5ed7] disabled:opacity-60"
-                        >
-                          Re-scan in Deep Read
-                        </button>
-                      )}
                     </div>
                   )}
                 </section>
               )}
 
               {/* Compact Clinical Safety Note */}
-              <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+              <p className="text-[11px] leading-snug text-zinc-500 dark:text-zinc-500">
                 Clinical safety reminder: always verify drug names, strengths, and dosages against
                 the original prescription before dispensing.
               </p>
 
-              {/* Section 4 — Patient & Clinical Form Grid (Phone Number FIRST) */}
-              <section className="space-y-3">
+              {/* Patient & Clinical Form Grid (Phone Number FIRST) */}
+              <section className="space-y-3.5">
                 <div>
                   <label
                     htmlFor="patient-phone"
-                    className="mb-1 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300"
+                    className="mb-1 flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
                   >
-                    <Phone className="h-3.5 w-3.5 text-[#1e823b] dark:text-emerald-400" />
+                    <Phone className="h-3 w-3 text-teal-600 dark:text-teal-400" />
                     <span>Phone Number (Primary ID)</span>
                   </label>
                   <input
@@ -2291,14 +2291,14 @@ export default function App() {
                       }))
                     }
                     placeholder="e.g. 98765 43210 (Primary ID for records & search)"
-                    className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base font-medium tabular-nums text-slate-900 placeholder:font-normal placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[40px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                    className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base font-medium tabular-nums text-zinc-900 placeholder:font-normal placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:min-h-[38px] sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
                   />
 
                   {phoneMatch && (
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-200">
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2 text-xs text-teal-900 dark:border-teal-500/25 dark:bg-teal-500/10 dark:text-teal-200">
                       <span className="min-w-0 flex-1 font-medium">
                         Existing record:{' '}
-                        <span className="font-bold">{phoneMatch.patient_name}</span>
+                        <span className="font-semibold">{phoneMatch.patient_name}</span>
                         {phoneMatch.age_sex ? ` (${phoneMatch.age_sex})` : ''} ·{' '}
                         {phoneMatch.visit_count}{' '}
                         {phoneMatch.visit_count === 1 ? 'visit' : 'visits'}
@@ -2308,7 +2308,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => handleNewVisitFromLatest(phoneMatch.visits[0])}
-                            className="min-h-[40px] rounded-lg bg-[#1e823b] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#17692f] sm:min-h-[32px]"
+                            className="min-h-[34px] rounded-lg bg-teal-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-teal-500 sm:min-h-[28px]"
                           >
                             New Visit (Copy Last Rx)
                           </button>
@@ -2334,7 +2334,7 @@ export default function App() {
                             }));
                             vibrateLight();
                           }}
-                          className="min-h-[40px] rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-[11px] font-bold text-blue-800 hover:bg-blue-100 sm:min-h-[32px] dark:border-blue-700 dark:bg-slate-900 dark:text-blue-200 dark:hover:bg-blue-900/50"
+                          className="min-h-[34px] rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 sm:min-h-[28px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                         >
                           Fill Name/Age
                         </button>
@@ -2345,7 +2345,7 @@ export default function App() {
                             setActiveTab('records');
                             bumpRecords();
                           }}
-                          className="min-h-[40px] rounded-lg bg-[#0d6efd] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#0b5ed7] sm:min-h-[32px]"
+                          className="min-h-[34px] rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 sm:min-h-[28px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                         >
                           Open History
                         </button>
@@ -2358,7 +2358,7 @@ export default function App() {
                   <div className="col-span-12 min-[460px]:col-span-6">
                     <label
                       htmlFor="patient-name"
-                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                      className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
                     >
                       Patient Name
                     </label>
@@ -2373,14 +2373,14 @@ export default function App() {
                         }))
                       }
                       placeholder="Full Name"
-                      className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[38px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                      className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:min-h-[38px] sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
                     />
                   </div>
 
                   <div className="col-span-6 min-[460px]:col-span-3">
                     <label
                       htmlFor="patient-age-sex"
-                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                      className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
                     >
                       Age / Sex
                     </label>
@@ -2395,14 +2395,14 @@ export default function App() {
                         }))
                       }
                       placeholder="e.g. 34/M"
-                      className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[38px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                      className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:min-h-[38px] sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
                     />
                   </div>
 
                   <div className="col-span-6 min-[460px]:col-span-3">
                     <label
                       htmlFor="patient-date"
-                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                      className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
                     >
                       Date
                     </label>
@@ -2412,7 +2412,7 @@ export default function App() {
                       value={prescription.patient.date ?? ''}
                       onChange={(e) => handlePatientDateChange(e.target.value)}
                       placeholder="YYYY-MM-DD"
-                      className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[38px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                      className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:min-h-[38px] sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
                     />
                   </div>
                 </div>
@@ -2422,7 +2422,7 @@ export default function App() {
                     <div className="mb-1 flex items-center justify-between gap-2">
                       <label
                         htmlFor="vitals-complaints"
-                        className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                        className="text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
                       >
                         Vitals / Complaints
                       </label>
@@ -2435,7 +2435,7 @@ export default function App() {
                               clinical: { ...prev.clinical, vitals_and_complaints: '' },
                             }))
                           }
-                          className="text-[10px] font-semibold text-slate-500 underline hover:text-red-600 dark:text-slate-400"
+                          className="text-[10px] font-medium text-zinc-500 underline hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400"
                         >
                           Clear
                         </button>
@@ -2453,14 +2453,14 @@ export default function App() {
                         }))
                       }
                       placeholder="BP, Temp, Chief Complaints"
-                      className="w-full resize-none overflow-hidden rounded-lg border border-slate-300 bg-white px-3 py-2 text-base leading-snug text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                      className="w-full resize-none overflow-hidden rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base leading-snug text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
                     />
                   </div>
 
                   <div>
                     <label
                       htmlFor="diagnosis"
-                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                      className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
                     >
                       Diagnosis
                     </label>
@@ -2475,7 +2475,7 @@ export default function App() {
                         }))
                       }
                       placeholder="Clinical Diagnosis"
-                      className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[38px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                      className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:min-h-[38px] sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
                     />
                     {(() => {
                       const dxFix = (prescription.applied_auto_fixes ?? []).find(
@@ -2483,15 +2483,15 @@ export default function App() {
                       );
                       if (!dxFix) return null;
                       return (
-                        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-violet-200 bg-violet-50/80 px-2.5 py-1 text-[11px] text-violet-900 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-200">
+                        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50/70 px-2.5 py-1 text-[11px] text-teal-900 dark:border-teal-500/25 dark:bg-teal-500/10 dark:text-teal-200">
                           <span className="inline-flex min-w-0 items-center gap-1 truncate">
-                            <Sparkles className="h-3 w-3 shrink-0" />
+                            <Sparkles className="h-3 w-3 shrink-0 text-teal-600 dark:text-teal-400" />
                             Auto-fixed from &ldquo;{dxFix.original_text}&rdquo;
                           </span>
                           <button
                             type="button"
                             onClick={() => handleUndoDiagnosisAutoFix(dxFix.original_text)}
-                            className="inline-flex shrink-0 items-center gap-1 rounded border border-violet-300 bg-white px-2 py-0.5 text-[10px] font-bold text-violet-800 dark:border-violet-700 dark:bg-slate-900 dark:text-violet-200"
+                            className="inline-flex shrink-0 items-center gap-1 rounded border border-teal-300 bg-white px-2 py-0.5 text-[10px] font-medium text-teal-800 dark:border-teal-500/30 dark:bg-zinc-900 dark:text-teal-300"
                           >
                             <Undo2 className="h-3 w-3" />
                             Undo
@@ -2515,7 +2515,7 @@ export default function App() {
               <section className="space-y-2">
                 <label
                   htmlFor="investigation-input"
-                  className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                  className="block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
                 >
                   Investigations Ordered
                 </label>
@@ -2532,8 +2532,8 @@ export default function App() {
                             key={`${inv}-${index}`}
                             className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium ${
                               invFix
-                                ? 'border-violet-300 bg-violet-50 text-violet-900 dark:border-violet-700 dark:bg-violet-950/40 dark:text-violet-200'
-                                : 'border-slate-300 bg-slate-100 text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                                ? 'border-teal-200 bg-teal-50 text-teal-900 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-200'
+                                : 'border-zinc-200 bg-zinc-100 text-zinc-800 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200'
                             }`}
                             title={invFix ? `Auto-fixed from "${invFix.original_text}"` : undefined}
                           >
@@ -2544,7 +2544,7 @@ export default function App() {
                                 onClick={() =>
                                   handleUndoInvestigationAutoFix(index, invFix.original_text)
                                 }
-                                className="rounded bg-white px-1 text-[10px] font-bold text-violet-700 dark:bg-slate-900 dark:text-violet-300"
+                                className="rounded bg-white px-1 text-[10px] font-medium text-teal-700 dark:bg-zinc-900 dark:text-teal-300"
                                 title={`Undo auto-fix (restore "${invFix.original_text}")`}
                               >
                                 Undo
@@ -2554,7 +2554,7 @@ export default function App() {
                               type="button"
                               onClick={() => handleRemoveInvestigation(index)}
                               aria-label={`Remove ${inv}`}
-                              className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded-full p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white"
+                              className="inline-flex min-h-[22px] min-w-[22px] items-center justify-center rounded-full p-0.5 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-white"
                             >
                               <X className="h-3 w-3" />
                             </button>
@@ -2578,12 +2578,12 @@ export default function App() {
                       }
                     }}
                     placeholder="Add test (e.g. HbA1c, Lipid profile)"
-                    className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[36px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                    className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-1.5 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:min-h-[36px] sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
                   />
                   <button
                     type="button"
                     onClick={handleAddInvestigation}
-                    className="min-h-[44px] shrink-0 rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="min-h-[40px] shrink-0 rounded-lg border border-zinc-200 bg-white px-4 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 sm:min-h-[36px] dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
                   >
                     Add
                   </button>
@@ -2592,7 +2592,7 @@ export default function App() {
 
               {/* Section 7 — Advice & Follow-Up */}
               <section className="space-y-2">
-                <h2 className="border-b border-slate-200 pb-2 text-sm font-bold text-slate-900 dark:border-slate-800 dark:text-slate-100">
+                <h2 className="border-b border-zinc-200 pb-2 text-xs font-semibold uppercase tracking-wider text-zinc-700 dark:border-zinc-800 dark:text-zinc-300">
                   Advice &amp; Follow-Up
                 </h2>
                 <textarea
@@ -2601,7 +2601,7 @@ export default function App() {
                   value={prescription.advice_and_followup}
                   onChange={(e) => handleAdviceChange(e.target.value)}
                   placeholder={'Diabetic diet\nRBS monitoring at home\nF/U after 7 days'}
-                  className="w-full resize-none overflow-hidden rounded-lg border border-slate-300 bg-white px-3 py-2 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                  className="w-full resize-none overflow-hidden rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
                 />
                 <FollowUpDateBar
                   followUp={prescription.follow_up}
@@ -2616,13 +2616,13 @@ export default function App() {
               </section>
 
               {/* Section 8 — Bottom Utility Row */}
-              <section className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+              <section className="space-y-3 border-t border-zinc-200 pt-4 dark:border-zinc-800">
                 <div className="grid grid-cols-2 gap-2 min-[460px]:flex min-[460px]:flex-wrap min-[460px]:items-center">
                   <button
                     type="button"
                     disabled={isSavingRecord}
                     onClick={() => void handleSaveRecord()}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-900 disabled:opacity-60 sm:min-h-[36px] dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-60 sm:min-h-[36px] dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
                   >
                     <Save className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate">
@@ -2640,7 +2640,7 @@ export default function App() {
                       setActiveTab('records');
                       bumpRecords();
                     }}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 sm:min-h-[36px] dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                   >
                     <History className="h-3.5 w-3.5 shrink-0" />
                     <span>History</span>
@@ -2649,7 +2649,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setShowRawOcr((prev) => !prev)}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 sm:min-h-[36px] dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                   >
                     <FileText className="h-3.5 w-3.5 shrink-0" />
                     <span>Raw OCR</span>
@@ -2658,7 +2658,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleClearForm}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700 min-[460px]:ml-auto sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-red-800 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-500 hover:border-red-300 hover:bg-red-50 hover:text-red-700 min-[460px]:ml-auto sm:min-h-[36px] dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-red-500/40 dark:hover:bg-red-500/10 dark:hover:text-red-400"
                   >
                     <RotateCcw className="h-3.5 w-3.5 shrink-0" />
                     <span>Clear Form</span>
@@ -2666,12 +2666,12 @@ export default function App() {
                 </div>
 
                 {showRawOcr && (
-                  <div className="space-y-2 rounded-xl border border-slate-300 bg-slate-50 p-3 font-mono text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200">
+                  <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 font-mono text-xs text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-300">
                     {hasRawOcr ? (
                       <>
                         {prescription.raw_transcription && (
                           <div>
-                            <div className="mb-1 font-sans text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            <div className="mb-1 font-sans text-[10px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                               Raw Transcription
                             </div>
                             <pre className="whitespace-pre-wrap break-words leading-relaxed">
@@ -2680,8 +2680,8 @@ export default function App() {
                           </div>
                         )}
                         {prescription.unclear_or_missed_notes.length > 0 && (
-                          <div className="border-t border-slate-200 pt-2 dark:border-slate-700">
-                            <div className="mb-1 font-sans text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                          <div className="border-t border-zinc-200 pt-2 dark:border-zinc-800">
+                            <div className="mb-1 font-sans text-[10px] font-medium uppercase tracking-wider text-amber-700 dark:text-amber-400">
                               Unclear or Missed Notes
                             </div>
                             <ul className="list-disc space-y-0.5 pl-4 text-amber-900 dark:text-amber-200">
@@ -2693,7 +2693,7 @@ export default function App() {
                         )}
                       </>
                     ) : (
-                      <span className="font-sans text-slate-500 dark:text-slate-400">
+                      <span className="font-sans text-zinc-500 dark:text-zinc-400">
                         No raw OCR text available yet.
                       </span>
                     )}
@@ -2720,23 +2720,83 @@ export default function App() {
         )}
       </div>
 
+      {/* AI Provider & API Key Modal (kept mounted so model discovery runs smoothly) */}
+      <div
+        className={
+          aiModalOpen
+            ? 'fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs print:hidden'
+            : 'hidden'
+        }
+        onClick={(e) => {
+          if (e.target === e.currentTarget) {
+            setAiModalOpen(false);
+          }
+        }}
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="AI Provider & API Key Settings"
+          className="w-full max-w-lg space-y-4 rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-[#111113]"
+        >
+          <div className="flex items-start justify-between gap-3 border-b border-zinc-200 pb-3 dark:border-zinc-800">
+            <div>
+              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                AI Provider &amp; API Key
+              </h2>
+              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                Keys are encrypted per account on the server — never stored in your browser.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAiModalOpen(false)}
+              aria-label="Close AI settings"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <ApiKeyBar
+            key={currentUser.id}
+            provider={provider}
+            modelName={modelName}
+            baseUrl={baseUrl}
+            savedSetting={savedSettingForProvider}
+            settingsLoaded={settingsLoaded}
+            isSaving={isSavingKey}
+            isTesting={isTestingKey}
+            onProviderChange={handleProviderChange}
+            onModelNameChange={setModelName}
+            onBaseUrlChange={setBaseUrl}
+            onSaveKey={handleSaveKey}
+            onTestKey={handleTestKey}
+            onSavedSettingUpdate={handleSavedSettingUpdate}
+            onSavedSettingDelete={handleSavedSettingDelete}
+            onNotifyError={(msg) => showToast('error', msg)}
+            onNotifySuccess={(msg) => showToast('success', msg)}
+          />
+        </div>
+      </div>
+
       {/* Change Password Modal */}
       {passwordModalOpen && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs print:hidden">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs print:hidden">
           <form
             onSubmit={(e) => void handleChangePasswordSubmit(e)}
-            className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+            className="w-full max-w-sm space-y-4 rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-[#111113]"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900">
-                  <KeyRound className="h-5 w-5" />
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-zinc-900 text-white dark:bg-zinc-800 dark:text-zinc-100">
+                  <KeyRound className="h-4 w-4" />
                 </div>
                 <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                     Change Password
                   </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
                     Updating revokes other signed-in sessions.
                   </p>
                 </div>
@@ -2748,7 +2808,7 @@ export default function App() {
                   setPasswordError(null);
                 }}
                 aria-label="Close modal"
-                className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2758,7 +2818,7 @@ export default function App() {
               <div>
                 <label
                   htmlFor="current-password"
-                  className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                  className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
                 >
                   Current Password
                 </label>
@@ -2773,14 +2833,14 @@ export default function App() {
                     if (passwordError) setPasswordError(null);
                   }}
                   placeholder="Enter current password"
-                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:bg-zinc-900"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="new-password"
-                  className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                  className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
                 >
                   New Password
                 </label>
@@ -2794,14 +2854,14 @@ export default function App() {
                     if (passwordError) setPasswordError(null);
                   }}
                   placeholder="Minimum 8 characters"
-                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:bg-zinc-900"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="confirm-new-password"
-                  className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                  className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
                 >
                   Confirm New Password
                 </label>
@@ -2815,7 +2875,7 @@ export default function App() {
                     if (passwordError) setPasswordError(null);
                   }}
                   placeholder="Re-enter new password"
-                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:bg-zinc-900"
                 />
               </div>
             </div>
@@ -2831,14 +2891,14 @@ export default function App() {
                   setPasswordModalOpen(false);
                   setPasswordError(null);
                 }}
-                className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                className="flex min-h-[40px] flex-1 items-center justify-center rounded-lg border border-zinc-200 bg-white px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={isChangingPassword}
-                className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-[#0d6efd] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#0b5ed7] disabled:opacity-60"
+                className="flex min-h-[40px] flex-1 items-center justify-center rounded-lg bg-teal-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-teal-500 disabled:opacity-60"
               >
                 {isChangingPassword ? 'Updating...' : 'Update'}
               </button>
@@ -2850,21 +2910,21 @@ export default function App() {
       {/* Mobile-Native Fixed Bottom Tab Bar (< 680px only) */}
       <nav
         aria-label="Mobile Navigation"
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 pb-[max(8px,env(safe-area-inset-bottom))] shadow-lg min-[680px]:hidden dark:border-slate-800 dark:bg-slate-900/95 print:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white/95 pb-[max(8px,env(safe-area-inset-bottom))] min-[680px]:hidden dark:border-zinc-800 dark:bg-[#111113]/95 print:hidden"
       >
         <div className="mx-auto grid max-w-md grid-cols-2 px-2 pt-1">
           <button
             type="button"
             aria-current={activeTab === 'editor' ? 'page' : undefined}
             onClick={() => setActiveTab('editor')}
-            className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-bold transition ${
+            className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium transition ${
               activeTab === 'editor'
-                ? 'text-[#1e823b] dark:text-emerald-400'
-                : 'text-slate-500 active:bg-slate-100 dark:text-slate-400 dark:active:bg-slate-800'
+                ? 'text-teal-600 dark:text-teal-400'
+                : 'text-zinc-500 active:bg-zinc-100 dark:text-zinc-400 dark:active:bg-zinc-800'
             }`}
           >
             <ScanLine className="h-5 w-5" />
-            <span>Scan / Rx</span>
+            <span>Editor</span>
           </button>
 
           <button
@@ -2874,16 +2934,16 @@ export default function App() {
               setActiveTab('records');
               bumpRecords();
             }}
-            className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-bold transition ${
+            className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium transition ${
               activeTab === 'records'
-                ? 'text-[#0d6efd] dark:text-blue-400'
-                : 'text-slate-500 active:bg-slate-100 dark:text-slate-400 dark:active:bg-slate-800'
+                ? 'text-teal-600 dark:text-teal-400'
+                : 'text-zinc-500 active:bg-zinc-100 dark:text-zinc-400 dark:active:bg-zinc-800'
             }`}
           >
             <span className="relative inline-flex">
               <Users className="h-5 w-5" />
               {patientCount > 0 && (
-                <span className="absolute -right-3 -top-1.5 min-w-[16px] rounded-full bg-[#0d6efd] px-1 text-center text-[9px] font-bold leading-4 text-white">
+                <span className="absolute -right-3 -top-1.5 min-w-[16px] rounded-full bg-teal-600 px-1 text-center text-[9px] font-semibold leading-4 text-white">
                   {patientCount}
                 </span>
               )}
