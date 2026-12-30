@@ -18,7 +18,14 @@ from urllib.parse import urlparse
 
 from cryptography.fernet import Fernet
 
-from app.config import get_auth_secret, get_fernet_key_env, get_fernet_key_file
+from app.config import (
+    HardRequirementError,
+    get_auth_secret,
+    get_fernet_key_env,
+    get_fernet_key_file,
+    is_strict_prod,
+    is_valid_fernet_key,
+)
 
 _INVISIBLE_CHARS = ("\u200b", "\u200c", "\u200d", "\ufeff")
 _BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal")
@@ -45,7 +52,14 @@ def _write_key_file(path: Path, key: bytes) -> None:
 def _get_fernet_key_bytes() -> bytes:
     env_key = get_fernet_key_env()
     if env_key:
+        if not is_valid_fernet_key(env_key):
+            if is_strict_prod():
+                raise HardRequirementError("FERNET_KEY is invalid in production")
+            raise ValueError("FERNET_KEY is not a valid 32-byte urlsafe-base64 Fernet key")
         return env_key.encode("utf-8")
+
+    if is_strict_prod():
+        raise HardRequirementError("FERNET_KEY is required in production")
 
     key_path = Path(get_fernet_key_file())
     if key_path.exists():

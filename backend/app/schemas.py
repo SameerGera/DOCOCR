@@ -287,6 +287,19 @@ class UserPublic(BaseModel):
     created_at: str
 
 
+class HealthResponse(BaseModel):
+    status: Literal["ok", "blocked"]
+    ready: bool
+    environment: Literal["vercel", "local"]
+    db_mode: Literal["turso", "sqlite", "unconfigured"]
+    db_ready: bool
+    db_error: Optional[str] = None
+    fernet_source: Literal["env", "file", "missing"]
+    auth_mode: Literal["accounts"] = "accounts"
+    registration_code_required: bool
+    missing_requirements: list[str] = Field(default_factory=list)
+
+
 class OcrCorrectionInput(BaseModel):
     field_type: CorrectionFieldType = "medication"
     wrong_text: str = Field(..., min_length=2, max_length=120)

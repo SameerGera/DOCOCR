@@ -1,7 +1,8 @@
-"""FastAPI application entrypoint with account auth, security headers, and rate limits."""
+"""FastAPI application entrypoint with fail-closed production gate, security headers, and rate limits."""
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import time
@@ -13,16 +14,28 @@ from email.utils import parsedate_to_datetime
 from typing import Optional
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.config import get_allowed_origins, get_registration_code, get_storage_status
-from app.database import init_db
+from app.config import (
+    HardRequirementError,
+    get_allowed_origins,
+    get_fernet_source,
+    get_missing_hard_requirements,
+    get_registration_code,
+    is_strict_prod,
+    is_turso_enabled,
+    is_vercel,
+)
+from app.database import check_db_health, init_db
 from app.deps import AuthRequiredError
 from app.routers import auth, corrections, patients, prescriptions, settings
+from app.schemas import HealthResponse
 from app.services.llm_router import LLMProviderError
 from app.services.preprocessor import ImageValidationError
+
+logger = logging.getLogger(__name__)
 
 _TIME_CACHE_TTL_SECONDS = 900.0
 _google_time_cache: Optional[tuple[int, float]] = None
@@ -32,6 +45,7 @@ def reset_time_cache() -> None:
     """Clear the cached Google HTTP Date offset (used by unit tests)."""
     global _google_time_cache
     _google_time_cache = None
+
 
 _RATE_LIMIT_RULES: dict[str, tuple[int, float]] = {
     "/api/v1/prescriptions/extract": (20, 60.0),
@@ -61,7 +75,14 @@ def _client_ip(request: Request) -> str:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    await init_db()
+    try:
+        missing = get_missing_hard_requirements()
+        if missing:
+            logger.error("Startup hard requirements unmet: %s", ", ".join(missing))
+        else:
+            await init_db()
+    except Exception as exc:
+        logger.error("Startup DB initialization skipped/failed: %s", type(exc).__name__)
     yield
 
 
@@ -86,6 +107,25 @@ def _apply_security_headers(response, path: str) -> None:
 async def security_and_rate_limit_middleware(request: Request, call_next):
     path = request.url.path
     method = request.method.upper()
+
+    # Fail-closed production gate: block all /api/v1/* except health, time, and CORS preflight
+    if (
+        path.startswith("/api/v1/")
+        and method != "OPTIONS"
+        and not (method == "GET" and path in ("/api/v1/health", "/api/v1/time"))
+    ):
+        missing = get_missing_hard_requirements()
+        if missing:
+            response = JSONResponse(
+                status_code=503,
+                content={
+                    "detail": "Server blocked: required production configuration is missing.",
+                    "code": "HARD_REQUIREMENTS_UNMET",
+                    "missing_requirements": missing,
+                },
+            )
+            _apply_security_headers(response, path)
+            return response
 
     # Lightweight sliding-window rate limiter on auth and expensive endpoints
     rule = _RATE_LIMIT_RULES.get(path)
@@ -136,6 +176,23 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(HardRequirementError)
+async def hard_requirement_exception_handler(
+    request: Request,
+    exc: HardRequirementError,
+) -> JSONResponse:
+    response = JSONResponse(
+        status_code=503,
+        content={
+            "detail": str(exc),
+            "code": "HARD_REQUIREMENTS_UNMET",
+            "missing_requirements": get_missing_hard_requirements(),
+        },
+    )
+    _apply_security_headers(response, request.url.path)
+    return response
+
+
 @app.exception_handler(AuthRequiredError)
 async def auth_required_exception_handler(
     request: Request,
@@ -165,16 +222,40 @@ async def llm_provider_exception_handler(
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
 
-@app.get("/api/v1/health")
-async def health_check() -> dict[str, object]:
-    storage = get_storage_status()
-    return {
-        "status": "ok",
-        "auth_mode": "accounts",
-        "registration_code_required": bool(get_registration_code()),
-        "ephemeral_storage_warning": storage["ephemeral_storage_warning"],
-        "persistence_issues": storage["persistence_issues"],
-    }
+@app.get("/api/v1/health", response_model=HealthResponse)
+async def health_check(response: Response) -> HealthResponse:
+    missing = get_missing_hard_requirements()
+    fernet_source = get_fernet_source()
+    env_label = "vercel" if is_vercel() else "local"
+
+    if is_turso_enabled():
+        db_mode = "turso"
+    elif is_strict_prod():
+        db_mode = "unconfigured"
+    else:
+        db_mode = "sqlite"
+
+    db_ready = False
+    db_error: Optional[str] = None
+    if not missing:
+        db_ready, db_error = await check_db_health()
+
+    ready = (len(missing) == 0) and db_ready
+    if not ready:
+        response.status_code = 503
+
+    return HealthResponse(
+        status="ok" if ready else "blocked",
+        ready=ready,
+        environment=env_label,
+        db_mode=db_mode,
+        db_ready=db_ready,
+        db_error=db_error,
+        fernet_source=fernet_source,
+        auth_mode="accounts",
+        registration_code_required=bool(get_registration_code()),
+        missing_requirements=missing,
+    )
 
 
 @app.get("/api/v1/time")

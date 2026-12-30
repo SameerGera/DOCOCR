@@ -153,13 +153,12 @@ def test_registration_code_enforces_invite_only_signup(
     with TestClient(app) as client:
         health = client.get("/api/v1/health")
         assert health.status_code == 200
-        assert health.json() == {
-            "status": "ok",
-            "auth_mode": "accounts",
-            "registration_code_required": True,
-            "ephemeral_storage_warning": False,
-            "persistence_issues": [],
-        }
+        h = health.json()
+        assert h["status"] == "ok"
+        assert h["ready"] is True
+        assert h["auth_mode"] == "accounts"
+        assert h["registration_code_required"] is True
+        assert h["missing_requirements"] == []
 
         missing = client.post(
             "/api/v1/auth/register",

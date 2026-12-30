@@ -118,13 +118,20 @@ export interface DeleteApiKeyResponse {
   provider: ProviderType;
 }
 
-export interface HealthResponse {
-  status: string;
-  auth_mode?: string;
-  registration_code_required?: boolean;
-  ephemeral_storage_warning?: boolean;
-  persistence_issues?: string[];
+export interface HealthStatus {
+  status: 'ok' | 'blocked';
+  ready: boolean;
+  environment: 'vercel' | 'local';
+  db_mode: 'turso' | 'sqlite' | 'unconfigured';
+  db_ready: boolean;
+  db_error: string | null;
+  fernet_source: 'env' | 'file' | 'missing';
+  auth_mode: 'accounts';
+  registration_code_required: boolean;
+  missing_requirements: string[];
 }
+
+export type HealthResponse = HealthStatus;
 
 export interface UserPublic {
   id: number;

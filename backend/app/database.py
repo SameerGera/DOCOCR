@@ -15,9 +15,11 @@ import aiosqlite
 import httpx
 
 from app.config import (
+    HardRequirementError,
     get_db_path,
     get_turso_auth_token,
     get_turso_url,
+    is_strict_prod,
     is_turso_enabled,
 )
 from app.schemas import (
@@ -258,8 +260,19 @@ async def _turso_pipeline(statements: list[tuple[str, list[Any]]]) -> list[dict[
     return executed
 
 
+def _assert_db_configured() -> None:
+    if is_strict_prod() and not is_turso_enabled():
+        raise HardRequirementError(
+            "Turso database (TURSO_DATABASE_URL + TURSO_AUTH_TOKEN) is required in production; "
+            "ephemeral /tmp SQLite is disabled."
+        )
+
+
 @asynccontextmanager
 async def _open_db() -> AsyncIterator[aiosqlite.Connection]:
+    _assert_db_configured()
+    if is_strict_prod():
+        raise HardRequirementError("Local SQLite is disabled in strict production mode.")
     db_path = get_db_path()
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     async with aiosqlite.connect(db_path) as conn:
@@ -322,12 +335,14 @@ async def _create_tables() -> None:
 
 
 async def ensure_db_initialized() -> None:
-    """Guarantee tables exist for the active backend/path (safe on serverless cold starts)."""
+    """Guarantee tables exist for the active backend/path (fail-closed in strict prod)."""
     global _init_cache_key
+    _assert_db_configured()
     target_key = _current_cache_key()
     if _init_cache_key == target_key:
         return
     async with _get_init_lock():
+        _assert_db_configured()
         target_key = _current_cache_key()
         if _init_cache_key == target_key:
             return
@@ -338,10 +353,31 @@ async def ensure_db_initialized() -> None:
 async def init_db() -> None:
     """Create users, user_provider_settings, and prescriptions tables if missing."""
     global _init_cache_key
+    _assert_db_configured()
     async with _get_init_lock():
         target_key = _current_cache_key()
         await _create_tables()
         _init_cache_key = target_key
+
+
+async def check_db_health() -> tuple[bool, Optional[str]]:
+    """Verify database connectivity with ensure_db_initialized() + SELECT 1."""
+    try:
+        _assert_db_configured()
+        await ensure_db_initialized()
+        if is_turso_enabled():
+            await _turso_pipeline([("SELECT 1", [])])
+        else:
+            async with _open_db() as conn:
+                cursor = await conn.execute("SELECT 1")
+                await cursor.fetchone()
+        return (True, None)
+    except Exception as exc:
+        msg = str(exc).strip() or type(exc).__name__
+        token = get_turso_auth_token()
+        if token:
+            msg = msg.replace(token, "[REDACTED]")
+        return (False, msg[:240])
 
 
 def _row_to_user_dict(row: Mapping[str, Any]) -> dict[str, Any]:

@@ -1,12 +1,18 @@
-"""Dynamic runtime configuration helpers."""
+"""Dynamic runtime configuration helpers and fail-closed production validators."""
 
 from __future__ import annotations
 
 import os
+from typing import Literal
 
+from cryptography.fernet import Fernet
 from dotenv import load_dotenv
 
 load_dotenv()
+
+
+class HardRequirementError(RuntimeError):
+    """Raised when a mandatory production configuration requirement is missing or invalid."""
 
 
 def _clean_env_value(raw: str) -> str:
@@ -38,28 +44,52 @@ def is_vercel() -> bool:
     return bool(os.getenv("VERCEL"))
 
 
+def is_strict_prod() -> bool:
+    """Return True on Vercel or when STRICT_PROD_MODE is explicitly enabled."""
+    if is_vercel():
+        return True
+    flag = _clean_env_value(os.getenv("STRICT_PROD_MODE", "")).lower()
+    return flag in ("1", "true", "yes")
+
+
 def get_turso_url() -> str:
     """Return Turso libSQL/HTTP database URL from env (supports prefixed Vercel Marketplace vars)."""
-    return _find_env_var("TURSO_DATABASE_URL", ("LIBSQL_URL",), suffix="_TURSO_DATABASE_URL")
+    return _find_env_var(
+        "TURSO_DATABASE_URL",
+        ("LIBSQL_URL", "TURSO_DB_URL"),
+        suffix="_TURSO_DATABASE_URL",
+    )
 
 
 def get_turso_auth_token() -> str:
     """Return Turso authentication token from env (supports prefixed Vercel Marketplace vars)."""
-    return _find_env_var("TURSO_AUTH_TOKEN", ("LIBSQL_AUTH_TOKEN",), suffix="_TURSO_AUTH_TOKEN")
+    return _find_env_var(
+        "TURSO_AUTH_TOKEN",
+        ("LIBSQL_AUTH_TOKEN", "TURSO_TOKEN"),
+        suffix="_TURSO_AUTH_TOKEN",
+    )
+
+
+def is_valid_turso_url(raw_url: str) -> bool:
+    """Return True when raw_url uses a supported Turso/libSQL scheme."""
+    lower = (raw_url or "").strip().lower()
+    return (
+        lower.startswith("libsql://")
+        or lower.startswith("https://")
+        or lower.startswith("wss://")
+    ) and len(lower) > len("wss://")
 
 
 def is_turso_enabled() -> bool:
-    """Return True when both Turso URL and auth token are configured."""
-    return bool(get_turso_url() and get_turso_auth_token())
+    """Return True when both a valid Turso URL and auth token are configured."""
+    return bool(is_valid_turso_url(get_turso_url()) and get_turso_auth_token())
 
 
 def get_db_path() -> str:
-    """Return SQLite database path from DB_PATH or serverless-safe default."""
+    """Return SQLite database path for local development (never used in strict prod)."""
     env_path = _clean_env_value(os.getenv("DB_PATH", ""))
     if env_path:
         return env_path
-    if is_vercel() and not is_turso_enabled():
-        return "/tmp/prescriptions.db"
     return "./prescriptions.db"
 
 
@@ -68,14 +98,47 @@ def get_fernet_key_env() -> str:
     return _clean_env_value(os.getenv("FERNET_KEY", ""))
 
 
+def is_valid_fernet_key(raw_key: str) -> bool:
+    """Return True if raw_key parses cleanly as a Fernet key."""
+    if not raw_key:
+        return False
+    try:
+        Fernet(raw_key.encode("utf-8"))
+        return True
+    except Exception:
+        return False
+
+
+def get_fernet_source() -> Literal["env", "file", "missing"]:
+    """Report whether the Fernet key comes from env, local dev file, or is missing/invalid."""
+    env_key = get_fernet_key_env()
+    if env_key and is_valid_fernet_key(env_key):
+        return "env"
+    if is_strict_prod():
+        return "missing"
+    return "file"
+
+
 def get_fernet_key_file() -> str:
-    """Return local Fernet key file path from FERNET_KEY_FILE or serverless-safe default."""
+    """Return local Fernet key file path for local development."""
     env_path = _clean_env_value(os.getenv("FERNET_KEY_FILE", ""))
     if env_path:
         return env_path
-    if is_vercel():
-        return "/tmp/.fernet.key"
     return "./.fernet.key"
+
+
+def get_missing_hard_requirements() -> list[str]:
+    """Validate mandatory production env vars when is_strict_prod() is True."""
+    if not is_strict_prod():
+        return []
+    missing: list[str] = []
+    if not is_valid_turso_url(get_turso_url()):
+        missing.append("TURSO_DATABASE_URL (missing or invalid Turso URL)")
+    if not get_turso_auth_token():
+        missing.append("TURSO_AUTH_TOKEN (missing)")
+    if not is_valid_fernet_key(get_fernet_key_env()):
+        missing.append("FERNET_KEY (missing or invalid 32-byte urlsafe-base64 Fernet key)")
+    return missing
 
 
 def get_allowed_origins() -> list[str]:
@@ -103,27 +166,3 @@ def get_registration_code() -> str:
     if code:
         return code
     return get_app_access_pin()
-
-
-def get_storage_status() -> dict[str, object]:
-    """Return zero-secret persistence diagnostics for /api/v1/health."""
-    db_mode = "turso" if is_turso_enabled() else "sqlite"
-    fernet_source = "env" if get_fernet_key_env() else "file"
-    issues: list[str] = []
-
-    if is_vercel():
-        if db_mode != "turso":
-            issues.append(
-                "Database is using temporary /tmp SQLite (TURSO_DATABASE_URL / TURSO_AUTH_TOKEN missing on Vercel) — accounts and records will reset on cold start."
-            )
-        if fernet_source != "env":
-            issues.append(
-                "FERNET_KEY env var is missing on Vercel — sessions and saved API keys will reset on cold start."
-            )
-
-    return {
-        "db_mode": db_mode,
-        "fernet_source": fernet_source,
-        "ephemeral_storage_warning": len(issues) > 0,
-        "persistence_issues": issues,
-    }

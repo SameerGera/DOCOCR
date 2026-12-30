@@ -90,6 +90,7 @@ import {
   createEmptyPrescription,
   type AppliedAutoFix,
   type FollowUpInfo,
+  type HealthStatus,
   type MaskedProviderSetting,
   type OcrCorrectionInput,
   type PatientVisitsResponse,
@@ -196,7 +197,7 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
   const [registrationCodeRequired, setRegistrationCodeRequired] = useState(false);
-  const [persistenceIssues, setPersistenceIssues] = useState<string[]>([]);
+  const [healthStatus, setHealthStatus] = useState<HealthStatus | null>(null);
 
   // Change-password modal state
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
@@ -596,17 +597,20 @@ export default function App() {
     setAuthChecking(true);
     setBootError(null);
     try {
+      let health: HealthStatus | null = null;
       try {
-        const health = await getHealthStatus();
+        health = await getHealthStatus();
+        setHealthStatus(health);
         setRegistrationCodeRequired(Boolean(health.registration_code_required));
-        if (health.ephemeral_storage_warning && Array.isArray(health.persistence_issues)) {
-          setPersistenceIssues(health.persistence_issues);
-        } else {
-          setPersistenceIssues([]);
-        }
       } catch {
-        // Proceed to check session so offline errors surface clearly.
+        setHealthStatus(null);
       }
+
+      if (health && !health.ready) {
+        setSettingsLoaded(true);
+        return;
+      }
+
       const user = await getCurrentUser();
       if (user) {
         setCurrentUser(user);
@@ -1559,6 +1563,111 @@ export default function App() {
     );
   }
 
+  if (healthStatus && !healthStatus.ready) {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center bg-slate-100 px-4 py-8 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+        <div className="w-full max-w-md space-y-4 rounded-2xl border border-red-300 bg-white p-6 shadow-lg dark:border-red-800 dark:bg-slate-900">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-600 text-white">
+              <AlertTriangle className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                Deployment Blocked — Missing Required Server Setup
+              </h1>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Production refuses to fall back to temporary storage so patient records &amp; accounts are never lost.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-800/60">
+              <div className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                Environment
+              </div>
+              <div className="font-bold capitalize text-slate-900 dark:text-slate-100">
+                {healthStatus.environment}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-800/60">
+              <div className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                Database Mode
+              </div>
+              <div
+                className={`font-bold capitalize ${
+                  healthStatus.db_mode === 'unconfigured'
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-emerald-700 dark:text-emerald-400'
+                }`}
+              >
+                {healthStatus.db_mode}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-800/60">
+              <div className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                DB Ready
+              </div>
+              <div
+                className={`font-bold ${
+                  healthStatus.db_ready
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-red-600 dark:text-red-400'
+                }`}
+              >
+                {healthStatus.db_ready ? 'Connected' : 'Disconnected'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-800/60">
+              <div className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                Encryption Key
+              </div>
+              <div
+                className={`font-bold capitalize ${
+                  healthStatus.fernet_source === 'missing'
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-emerald-700 dark:text-emerald-400'
+                }`}
+              >
+                {healthStatus.fernet_source}
+              </div>
+            </div>
+          </div>
+
+          {healthStatus.missing_requirements.length > 0 && (
+            <div className="space-y-1.5 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-900 dark:border-red-900 dark:bg-red-950/60 dark:text-red-200">
+              <div className="font-bold">Missing Requirements:</div>
+              <ul className="list-disc space-y-1 pl-4 font-mono text-[11px]">
+                {healthStatus.missing_requirements.map((item, idx) => (
+                  <li key={idx}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {healthStatus.db_error && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+              <span className="font-bold">Database Error: </span>
+              <span className="font-mono text-[11px]">{healthStatus.db_error}</span>
+            </div>
+          )}
+
+          <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+            Add these in <span className="font-semibold">Vercel → Project Settings → Environment Variables (Production)</span>, then <span className="font-semibold">Redeploy</span>.
+          </p>
+
+          <button
+            type="button"
+            onClick={() => void runBootCheck()}
+            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#0d6efd] px-4 text-sm font-bold text-white transition hover:bg-[#0b5ed7]"
+          >
+            Retry Connection
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (bootError && !currentUser) {
     return (
       <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-slate-100 px-4 text-center text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -1584,7 +1693,6 @@ export default function App() {
     return (
       <AuthScreen
         registrationCodeRequired={registrationCodeRequired}
-        persistenceIssues={persistenceIssues}
         themePref={themePref}
         onCycleTheme={cycleTheme}
         onAuthenticated={handleAuthenticated}
@@ -1597,23 +1705,6 @@ export default function App() {
   return (
     <>
       <div className="min-h-dvh bg-slate-100 px-3 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-3 text-slate-900 min-[680px]:pb-6 min-[680px]:pt-4 dark:bg-slate-950 dark:text-slate-100 print:hidden">
-        {persistenceIssues.length > 0 && (
-          <div
-            role="alert"
-            className="mx-auto mb-3 max-w-6xl space-y-1 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 shadow-xs dark:border-red-800 dark:bg-red-950/70 dark:text-red-200"
-          >
-            <div className="flex items-center gap-1.5 font-bold">
-              <AlertCircle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-              <span>Ephemeral Server Storage Warning</span>
-            </div>
-            <ul className="list-disc space-y-0.5 pl-5 text-[11px] leading-snug">
-              {persistenceIssues.map((issue, idx) => (
-                <li key={idx}>{issue}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-
         {/* Compact Mobile Top Bar (< 680px: phones & Z Fold cover screen) */}
         <header className="mx-auto mb-3 flex max-w-xl items-center justify-between gap-2 min-[680px]:hidden">
           <div className="flex min-w-0 items-center gap-2">

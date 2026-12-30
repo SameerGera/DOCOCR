@@ -239,29 +239,46 @@ def test_vercel_ephemeral_storage_warning_in_health(monkeypatch: pytest.MonkeyPa
     async def noop_init() -> None:
         return None
 
+    async def ok_db_health():
+        return (True, None)
+
     monkeypatch.setattr("app.main.init_db", noop_init)
+    monkeypatch.setattr("app.main.check_db_health", ok_db_health)
     monkeypatch.setenv("VERCEL", "1")
     monkeypatch.delenv("TURSO_DATABASE_URL", raising=False)
     monkeypatch.delenv("TURSO_AUTH_TOKEN", raising=False)
     monkeypatch.delenv("LIBSQL_URL", raising=False)
     monkeypatch.delenv("LIBSQL_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("TURSO_DB_URL", raising=False)
+    monkeypatch.delenv("TURSO_TOKEN", raising=False)
     monkeypatch.delenv("FERNET_KEY", raising=False)
-    # Remove any prefixed Vercel Marketplace Turso env vars during this test
     for key in list(__import__("os").environ.keys()):
         if key.upper().endswith("_TURSO_DATABASE_URL") or key.upper().endswith("_TURSO_AUTH_TOKEN"):
             monkeypatch.delenv(key, raising=False)
 
     with TestClient(app) as client:
-        warn_res = client.get("/api/v1/health").json()
-        assert warn_res["ephemeral_storage_warning"] is True
-        assert any("TURSO_DATABASE_URL" in msg for msg in warn_res["persistence_issues"])
-        assert any("FERNET_KEY" in msg for msg in warn_res["persistence_issues"])
+        warn_http = client.get("/api/v1/health")
+        assert warn_http.status_code == 503
+        warn_res = warn_http.json()
+        assert warn_res["status"] == "blocked"
+        assert warn_res["ready"] is False
+        assert warn_res["db_mode"] == "unconfigured"
+        assert warn_res["fernet_source"] == "missing"
+        assert any("TURSO_DATABASE_URL" in msg for msg in warn_res["missing_requirements"])
+        assert any("TURSO_AUTH_TOKEN" in msg for msg in warn_res["missing_requirements"])
+        assert any("FERNET_KEY" in msg for msg in warn_res["missing_requirements"])
 
     monkeypatch.setenv("TURSO_DATABASE_URL", "libsql://demo-org.turso.io")
     monkeypatch.setenv("TURSO_AUTH_TOKEN", "valid-token")
     monkeypatch.setenv("FERNET_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 
     with TestClient(app) as client:
-        ok_res = client.get("/api/v1/health").json()
-        assert ok_res["ephemeral_storage_warning"] is False
-        assert ok_res["persistence_issues"] == []
+        ok_http = client.get("/api/v1/health")
+        assert ok_http.status_code == 200
+        ok_res = ok_http.json()
+        assert ok_res["status"] == "ok"
+        assert ok_res["ready"] is True
+        assert ok_res["db_mode"] == "turso"
+        assert ok_res["db_ready"] is True
+        assert ok_res["fernet_source"] == "env"
+        assert ok_res["missing_requirements"] == []

@@ -127,8 +127,33 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return parsedBody as T;
 }
 
-export function getHealthStatus(): Promise<HealthResponse> {
-  return requestJson<HealthResponse>('/api/v1/health', { cache: 'no-store' });
+export async function getHealthStatus(): Promise<HealthResponse> {
+  let response: Response;
+  try {
+    response = await fetch('/api/v1/health', {
+      credentials: 'include',
+      cache: 'no-store',
+    });
+  } catch {
+    throw new ApiError(0, 'Network error: unable to reach backend server.');
+  }
+
+  let parsedBody: unknown = null;
+  try {
+    parsedBody = await response.json();
+  } catch {
+    parsedBody = null;
+  }
+
+  if ((response.status === 200 || response.status === 503) && parsedBody && typeof parsedBody === 'object') {
+    return parsedBody as HealthResponse;
+  }
+
+  const { message, code } = extractDetailAndCode(
+    parsedBody,
+    `Request failed with status ${response.status}`
+  );
+  throw new ApiError(response.status, message, code);
 }
 
 export async function getCurrentUser(): Promise<UserPublic | null> {
