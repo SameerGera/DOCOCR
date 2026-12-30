@@ -64,5 +64,18 @@ def get_allowed_origins() -> list[str]:
 
 
 def get_app_access_pin() -> str:
-    """Return optional clinic access PIN from APP_ACCESS_PIN (empty disables lock)."""
+    """Return optional legacy clinic access PIN from APP_ACCESS_PIN."""
     return os.getenv("APP_ACCESS_PIN", "").strip()
+
+
+def get_auth_secret() -> str:
+    """Return optional HMAC signing secret for session cookies from AUTH_SECRET."""
+    return os.getenv("AUTH_SECRET", "").strip()
+
+
+def get_registration_code() -> str:
+    """Return optional invite code required to register (falls back to APP_ACCESS_PIN)."""
+    code = os.getenv("REGISTRATION_CODE", "").strip()
+    if code:
+        return code
+    return get_app_access_pin()

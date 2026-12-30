@@ -1,8 +1,7 @@
-"""FastAPI application entrypoint with security headers, optional PIN lock, and rate limits."""
+"""FastAPI application entrypoint with account auth, security headers, and rate limits."""
 
 from __future__ import annotations
 
-import hmac
 import math
 import os
 import time
@@ -14,9 +13,10 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.config import get_allowed_origins, get_app_access_pin
+from app.config import get_allowed_origins, get_registration_code
 from app.database import init_db
-from app.routers import patients, prescriptions, settings
+from app.deps import AuthRequiredError
+from app.routers import auth, patients, prescriptions, settings
 from app.services.llm_router import LLMProviderError
 from app.services.preprocessor import ImageValidationError
 
@@ -24,6 +24,8 @@ _RATE_LIMIT_RULES: dict[str, tuple[int, float]] = {
     "/api/v1/prescriptions/extract": (20, 60.0),
     "/api/v1/settings/test-key": (30, 60.0),
     "/api/v1/settings/models": (30, 60.0),
+    "/api/v1/auth/login": (10, 60.0),
+    "/api/v1/auth/register": (5, 60.0),
 }
 _rate_buckets: dict[tuple[str, str], deque[float]] = defaultdict(deque)
 
@@ -57,29 +59,22 @@ app = FastAPI(
 )
 
 
+def _apply_security_headers(response, path: str) -> None:
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
+    if path.startswith("/api/v1/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+        response.headers["Pragma"] = "no-cache"
+
+
 @app.middleware("http")
-async def security_pin_and_rate_limit_middleware(request: Request, call_next):
+async def security_and_rate_limit_middleware(request: Request, call_next):
     path = request.url.path
     method = request.method.upper()
 
-    # Optional clinic access PIN lock for all /api/v1/* except health and CORS preflight
-    if (
-        path.startswith("/api/v1/")
-        and method != "OPTIONS"
-        and not (path == "/api/v1/health" and method == "GET")
-    ):
-        expected_pin = get_app_access_pin()
-        if expected_pin:
-            provided_pin = request.headers.get("x-app-pin", "")
-            if not provided_pin or not hmac.compare_digest(provided_pin, expected_pin):
-                response = JSONResponse(
-                    status_code=401,
-                    content={"detail": "Clinic access PIN required", "code": "PIN_REQUIRED"},
-                )
-                _apply_security_headers(response, path)
-                return response
-
-    # Lightweight sliding-window rate limiter on expensive endpoints
+    # Lightweight sliding-window rate limiter on auth and expensive endpoints
     rule = _RATE_LIMIT_RULES.get(path)
     rate_limit_enabled = (
         rule is not None
@@ -111,16 +106,6 @@ async def security_pin_and_rate_limit_middleware(request: Request, call_next):
     return response
 
 
-def _apply_security_headers(response, path: str) -> None:
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    response.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
-    if path.startswith("/api/v1/"):
-        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
-        response.headers["Pragma"] = "no-cache"
-
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_allowed_origins(),
@@ -129,6 +114,19 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["X-Preprocess-Ms", "X-LLM-Ms", "X-Read-Mode", "X-Repair-Retried"],
 )
+
+
+@app.exception_handler(AuthRequiredError)
+async def auth_required_exception_handler(
+    request: Request,
+    exc: AuthRequiredError,
+) -> JSONResponse:
+    response = JSONResponse(
+        status_code=401,
+        content={"detail": exc.detail, "code": "AUTH_REQUIRED"},
+    )
+    _apply_security_headers(response, request.url.path)
+    return response
 
 
 @app.exception_handler(ImageValidationError)
@@ -149,9 +147,14 @@ async def llm_provider_exception_handler(
 
 @app.get("/api/v1/health")
 async def health_check() -> dict[str, object]:
-    return {"status": "ok", "auth_required": bool(get_app_access_pin())}
+    return {
+        "status": "ok",
+        "auth_mode": "accounts",
+        "registration_code_required": bool(get_registration_code()),
+    }
 
 
+app.include_router(auth.router)
 app.include_router(settings.router)
 app.include_router(prescriptions.router)
 app.include_router(patients.router)

@@ -6,10 +6,11 @@ import re
 from datetime import date
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.database import list_all_prescription_records
-from app.schemas import PatientHistoryGroup, PatientVisitsResponse, PrescriptionRecord
+from app.deps import get_current_user
+from app.schemas import PatientHistoryGroup, PatientVisitsResponse, PrescriptionRecord, UserPublic
 from app.utils_phone import UNNAMED_PATIENT_KEY, build_patient_key, normalize_phone
 
 router = APIRouter(prefix="/api/v1/patients", tags=["patients"])
@@ -134,9 +135,10 @@ def _visit_sort_key(record: PrescriptionRecord) -> tuple[int, date, str, int]:
 @router.get("", response_model=list[PatientHistoryGroup])
 async def list_patients_endpoint(
     q: Optional[str] = Query(default=None),
+    current_user: UserPublic = Depends(get_current_user),
 ) -> list[PatientHistoryGroup]:
-    """Return saved prescriptions grouped phone-first (fallback: name, then __unnamed__)."""
-    records = await list_all_prescription_records()
+    """Return saved prescriptions grouped phone-first for the current user."""
+    records = await list_all_prescription_records(current_user.id)
     grouped: dict[str, list[PrescriptionRecord]] = {}
     for record in records:
         key = build_patient_key(record.patient.phone, record.patient.name)
@@ -221,10 +223,11 @@ def _resolve_requested_key(patient_key: Optional[str], phone: Optional[str]) -> 
 async def get_patient_visits_endpoint(
     patient_key: Optional[str] = Query(default=None),
     phone: Optional[str] = Query(default=None),
+    current_user: UserPublic = Depends(get_current_user),
 ) -> PatientVisitsResponse:
-    """Return all full prescription records for a patient_key or phone, newest first."""
+    """Return all full prescription records for a patient_key or phone owned by the current user."""
     target_key = _resolve_requested_key(patient_key, phone)
-    records = await list_all_prescription_records()
+    records = await list_all_prescription_records(current_user.id)
     matches = [
         r for r in records if build_patient_key(r.patient.phone, r.patient.name) == target_key
     ]

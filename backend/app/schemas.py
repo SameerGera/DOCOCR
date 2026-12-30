@@ -228,3 +228,27 @@ class PatientVisitsResponse(BaseModel):
     age_sex: Optional[str] = None
     visit_count: int
     visits: list[PrescriptionRecord]
+
+
+class RegisterRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=8, max_length=128)
+    display_name: Optional[str] = Field(default=None, max_length=80)
+    invite_code: Optional[str] = Field(default=None, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class UserPublic(BaseModel):
+    id: int
+    username: str
+    display_name: Optional[str] = None
+    created_at: str

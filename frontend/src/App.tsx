@@ -18,7 +18,8 @@ import {
   FileText,
   History,
   Info,
-  Lock,
+  KeyRound,
+  LogOut,
   Monitor,
   Moon,
   Phone,
@@ -27,26 +28,28 @@ import {
   Save,
   ScanLine,
   Sun,
+  User,
   Users,
   X,
 } from 'lucide-react';
 import {
   ApiError,
-  clearStoredAppPin,
+  changePassword,
   extractPrescription,
   getApiKeySettings,
-  getHealth,
-  getStoredAppPin,
+  getCurrentUser,
+  getHealthStatus,
   listPatients,
+  logoutAccount,
   lookupPatientByPhone,
   saveApiKey,
   savePrescription,
-  setOnPinRequired,
-  setStoredAppPin,
+  setOnAuthRequired,
   testApiKey,
   updatePrescription,
 } from './api/client';
 import ApiKeyBar, { OPENROUTER_DEFAULT_BASE_URL } from './components/ApiKeyBar';
+import AuthScreen from './components/AuthScreen';
 import MedicationList from './components/MedicationList';
 import PastRecordsView from './components/PastRecordsView';
 import PrintView from './components/PrintView';
@@ -61,6 +64,7 @@ import {
   type PrescriptionRecord,
   type ProviderType,
   type SaveApiKeyResponse,
+  type UserPublic,
 } from './types/prescription';
 
 type ToastKind = 'success' | 'error' | 'info';
@@ -126,12 +130,18 @@ function formatApiErrorMessage(err: unknown): string {
 export default function App() {
   const { preference: themePref, cycleTheme } = useTheme();
 
-  // Optional clinic passcode lock state
-  const [authRequired, setAuthRequired] = useState(false);
-  const [pinModalOpen, setPinModalOpen] = useState(false);
-  const [pinInput, setPinInput] = useState('');
-  const [pinError, setPinError] = useState<string | null>(null);
-  const [isUnlocking, setIsUnlocking] = useState(false);
+  // Authenticated account session state
+  const [currentUser, setCurrentUser] = useState<UserPublic | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [registrationCodeRequired, setRegistrationCodeRequired] = useState(false);
+
+  // Change-password modal state
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [currentPasswordInput, setCurrentPasswordInput] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [confirmNewPasswordInput, setConfirmNewPasswordInput] = useState('');
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
 
   // Top-level navigation tab
   const [activeTab, setActiveTab] = useState<AppTab>('editor');
@@ -217,14 +227,43 @@ export default function App() {
     };
   }, []);
 
-  // Register global PIN_REQUIRED callback
-  useEffect(() => {
-    setOnPinRequired(() => {
-      setAuthRequired(true);
-      setPinModalOpen(true);
-    });
-    return () => setOnPinRequired(null);
+  const clearSessionState = useCallback(() => {
+    setCurrentUser(null);
+    setActiveTab('editor');
+    setPatientCount(0);
+    setRecordsInitialKey(null);
+    setPhoneMatch(null);
+    setProvider('gemini');
+    setModelName('');
+    setBaseUrl(OPENROUTER_DEFAULT_BASE_URL);
+    setSavedProviders([]);
+    setSettingsLoaded(false);
+    setScanFile(null);
+    setThumbnailUrl('');
+    setLastScanTiming(null);
+    setIsScanning(false);
+    isScanningRef.current = false;
+    setMobileViewerOpen(false);
+    setPrescription(createEmptyPrescription());
+    setActiveRecordId(null);
+    setCopiedFromBanner(null);
+    setInvestigationInput('');
+    setShowRawOcr(false);
+    setPasswordModalOpen(false);
+    setCurrentPasswordInput('');
+    setNewPasswordInput('');
+    setConfirmNewPasswordInput('');
+    setPasswordError(null);
   }, []);
+
+  // Register global AUTH_REQUIRED callback (triggered only on 401 with code === AUTH_REQUIRED)
+  useEffect(() => {
+    setOnAuthRequired(() => {
+      clearSessionState();
+      showToast('info', 'Please sign in to continue.');
+    });
+    return () => setOnAuthRequired(null);
+  }, [clearSessionState, showToast]);
 
   const refreshPatientCount = useCallback(async () => {
     try {
@@ -251,94 +290,121 @@ export default function App() {
         } else {
           setModelName('');
         }
+      } else {
+        setModelName('');
       }
-      setPinModalOpen(false);
-      setPinError(null);
       void refreshPatientCount();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401 && err.code === 'PIN_REQUIRED') {
-        setAuthRequired(true);
-        setPinModalOpen(true);
+      if (err instanceof ApiError && err.status === 401 && err.code === 'AUTH_REQUIRED') {
+        clearSessionState();
         return;
       }
       showToast('error', formatApiErrorMessage(err));
     } finally {
       setSettingsLoaded(true);
     }
-  }, [showToast, refreshPatientCount]);
+  }, [showToast, refreshPatientCount, clearSessionState]);
 
-  // Check health (for optional APP_ACCESS_PIN lock) then load settings
+  // Check health metadata + existing session cookie on mount
   useEffect(() => {
     let active = true;
     const boot = async () => {
       try {
-        const health = await getHealth();
+        const health = await getHealthStatus();
         if (!active) {
           return;
         }
-        const needsPin = Boolean(health.auth_required);
-        setAuthRequired(needsPin);
-        if (needsPin && !getStoredAppPin()) {
-          setPinModalOpen(true);
-          setSettingsLoaded(true);
+        setRegistrationCodeRequired(Boolean(health.registration_code_required));
+      } catch {
+        // Proceed to check session so offline errors surface clearly.
+      }
+      try {
+        const user = await getCurrentUser();
+        if (!active) {
           return;
         }
-      } catch {
-        // Proceed to load settings so offline errors surface clearly.
-      }
-      if (active) {
-        await loadInitialSettings();
+        if (user) {
+          setCurrentUser(user);
+          await loadInitialSettings();
+        } else {
+          setSettingsLoaded(true);
+        }
+      } catch (err) {
+        if (active) {
+          setSettingsLoaded(true);
+          showToast('error', formatApiErrorMessage(err));
+        }
+      } finally {
+        if (active) {
+          setAuthChecking(false);
+        }
       }
     };
     void boot();
     return () => {
       active = false;
     };
-  }, [loadInitialSettings]);
+  }, [loadInitialSettings, showToast]);
 
-  const handleUnlockSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const cleaned = pinInput.trim();
-    if (!cleaned) {
-      return;
-    }
-    setIsUnlocking(true);
-    setPinError(null);
-    setStoredAppPin(cleaned);
-    try {
-      const data = await getApiKeySettings();
-      setSavedProviders(data.providers);
-      if (data.active_provider) {
-        setProvider(data.active_provider);
-        const match = data.providers.find((entry) => entry.provider === data.active_provider);
-        setModelName(match?.model_name || '');
-        if (data.active_provider === 'openrouter') {
-          setBaseUrl(match?.base_url || OPENROUTER_DEFAULT_BASE_URL);
-        }
-      }
-      setPinInput('');
-      setPinModalOpen(false);
-      setSettingsLoaded(true);
+  const handleAuthenticated = useCallback(
+    (user: UserPublic) => {
+      setCurrentUser(user);
+      setActiveTab('editor');
+      setSettingsLoaded(false);
+      setSavedProviders([]);
+      setModelName('');
+      setBaseUrl(OPENROUTER_DEFAULT_BASE_URL);
+      setRecordsRefreshKey((prev) => prev + 1);
       vibrateLight();
-      void refreshPatientCount();
-      showToast('success', 'Clinic access unlocked.');
-    } catch (err) {
-      clearStoredAppPin();
-      if (err instanceof ApiError && err.status === 401) {
-        setPinError('Incorrect PIN. Please try again.');
-      } else {
-        setPinError(formatApiErrorMessage(err));
-      }
-    } finally {
-      setIsUnlocking(false);
+      void loadInitialSettings();
+      showToast('success', `Signed in as ${user.display_name || user.username}.`);
+    },
+    [loadInitialSettings, showToast]
+  );
+
+  const handleLogout = async () => {
+    try {
+      await logoutAccount();
+    } catch {
+      // Wipe local state even if server request fails.
     }
+    clearSessionState();
+    showToast('info', 'Signed out.');
   };
 
-  const handleLockClinic = () => {
-    clearStoredAppPin();
-    setPinModalOpen(true);
-    setPinError(null);
-    setPinInput('');
+  const handleChangePasswordSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setPasswordError(null);
+    if (!currentPasswordInput) {
+      setPasswordError('Enter your current password.');
+      return;
+    }
+    if (newPasswordInput.length < 8) {
+      setPasswordError('New password must be at least 8 characters.');
+      return;
+    }
+    if (newPasswordInput !== confirmNewPasswordInput) {
+      setPasswordError('New passwords do not match.');
+      return;
+    }
+    setIsChangingPassword(true);
+    try {
+      const updated = await changePassword({
+        current_password: currentPasswordInput,
+        new_password: newPasswordInput,
+      });
+      setCurrentUser(updated);
+      setPasswordModalOpen(false);
+      setCurrentPasswordInput('');
+      setNewPasswordInput('');
+      setConfirmNewPasswordInput('');
+      vibrateLight();
+      showToast('success', 'Password updated. Other sessions have been signed out.');
+    } catch (err) {
+      setPasswordError(formatApiErrorMessage(err));
+    } finally {
+      setIsChangingPassword(false);
+    }
   };
 
   // Thumbnail object URL lifecycle (for progress banner)
@@ -366,7 +432,7 @@ export default function App() {
 
   // Debounced instant phone-number lookup while typing in Editor
   useEffect(() => {
-    if (activeTab !== 'editor' || isScanning || pinModalOpen) {
+    if (!currentUser || activeTab !== 'editor' || isScanning) {
       return;
     }
     const rawPhone = prescription.patient.phone ?? '';
@@ -394,7 +460,7 @@ export default function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [prescription.patient.phone, activeTab, isScanning, pinModalOpen]);
+  }, [prescription.patient.phone, currentUser, activeTab, isScanning]);
 
   const savedSettingForProvider = savedProviders.find((entry) => entry.provider === provider);
 
@@ -539,7 +605,7 @@ export default function App() {
   // Global Ctrl+V / Cmd+V clipboard image paste listener
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
-      if (pinModalOpen || isScanningRef.current) {
+      if (!currentUser || passwordModalOpen || isScanningRef.current) {
         return;
       }
       const items = event.clipboardData?.items;
@@ -563,7 +629,7 @@ export default function App() {
     return () => {
       window.removeEventListener('paste', onPaste);
     };
-  }, [runExtraction, pinModalOpen]);
+  }, [runExtraction, currentUser, passwordModalOpen]);
 
   const handleCardPaste = (event: ReactClipboardEvent<HTMLDivElement>) => {
     void event;
@@ -826,40 +892,79 @@ export default function App() {
     Boolean(prescription.raw_transcription.trim()) ||
     prescription.unclear_or_missed_notes.length > 0;
 
+  if (authChecking) {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-3 bg-slate-100 text-slate-700 dark:bg-slate-950 dark:text-slate-300">
+        <div className="flex h-11 w-11 animate-pulse items-center justify-center rounded-2xl bg-[#1e823b] text-white shadow-sm">
+          <ScanLine className="h-5 w-5" />
+        </div>
+        <p className="text-xs font-semibold">Checking session...</p>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <AuthScreen
+        registrationCodeRequired={registrationCodeRequired}
+        themePref={themePref}
+        onCycleTheme={cycleTheme}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
+  const accountLabel = currentUser.display_name?.trim() || `@${currentUser.username}`;
+
   return (
     <>
       <div className="min-h-dvh bg-slate-100 px-3 pb-24 pt-3 text-slate-900 lg:pb-6 lg:pt-4 dark:bg-slate-950 dark:text-slate-100 print:hidden">
-        {/* Compact Mobile Top Bar (Theme + Optional Lock) */}
-        <header className="mx-auto mb-3 flex max-w-xl items-center justify-between lg:hidden">
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#1e823b] text-white shadow-xs">
+        {/* Compact Mobile Top Bar (Account + Password + Logout + Theme) */}
+        <header className="mx-auto mb-3 flex max-w-xl items-center justify-between gap-2 lg:hidden">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1e823b] text-white shadow-xs">
               <ScanLine className="h-4 w-4" />
             </div>
-            <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              Rx Scanner
-            </span>
+            <div className="min-w-0">
+              <div className="truncate text-sm font-bold leading-tight text-slate-900 dark:text-slate-100">
+                Rx Scanner
+              </div>
+              <div className="truncate text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                {accountLabel}
+              </div>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {authRequired && (
-              <button
-                type="button"
-                onClick={handleLockClinic}
-                aria-label="Lock clinic session"
-                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
-              >
-                <Lock className="h-4 w-4" />
-              </button>
-            )}
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setPasswordError(null);
+                setPasswordModalOpen(true);
+              }}
+              aria-label="Change password"
+              title="Change password"
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+            >
+              <KeyRound className="h-4 w-4" />
+            </button>
             <button
               type="button"
               onClick={cycleTheme}
               aria-label={`Theme: ${themeLabel}. Tap to switch.`}
               title={`Theme: ${themeLabel}`}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
             >
               <ThemeIcon className="h-4 w-4" />
-              <span>{themeLabel}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              aria-label="Log out"
+              title="Log out"
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-slate-200 bg-white text-red-600 dark:border-slate-800 dark:bg-slate-900 dark:text-red-400"
+            >
+              <LogOut className="h-4 w-4" />
             </button>
           </div>
         </header>
@@ -929,6 +1034,28 @@ export default function App() {
               </button>
             </div>
 
+            <span
+              title={`Signed in as @${currentUser.username}`}
+              className="inline-flex h-9 max-w-[160px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-xs dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+            >
+              <User className="h-3.5 w-3.5 shrink-0 text-[#1e823b] dark:text-emerald-400" />
+              <span className="truncate">{accountLabel}</span>
+            </span>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPasswordError(null);
+                setPasswordModalOpen(true);
+              }}
+              aria-label="Change password"
+              title="Change password"
+              className="inline-flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>Password</span>
+            </button>
+
             <button
               type="button"
               onClick={cycleTheme}
@@ -940,18 +1067,16 @@ export default function App() {
               <span>{themeLabel}</span>
             </button>
 
-            {authRequired && (
-              <button
-                type="button"
-                onClick={handleLockClinic}
-                aria-label="Lock clinic session"
-                title="Lock session"
-                className="inline-flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                <Lock className="h-3.5 w-3.5" />
-                <span>Lock</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              aria-label="Log out"
+              title="Log out"
+              className="inline-flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-red-600 shadow-xs transition hover:bg-red-50 dark:border-slate-800 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Log Out</span>
+            </button>
           </div>
         </header>
 
@@ -1051,6 +1176,7 @@ export default function App() {
 
               {/* Section 1 — API Configuration Bar */}
               <ApiKeyBar
+                key={currentUser.id}
                 provider={provider}
                 modelName={modelName}
                 baseUrl={baseUrl}
@@ -1619,6 +1745,7 @@ export default function App() {
         ) : (
           /* VIEW 2: PAST RECORDS WORKSPACE */
           <PastRecordsView
+            key={currentUser.id}
             refreshKey={recordsRefreshKey}
             initialSelectedKey={recordsInitialKey}
             onConsumeInitialSelectedKey={() => setRecordsInitialKey(null)}
@@ -1631,54 +1758,129 @@ export default function App() {
         )}
       </div>
 
-      {/* Optional Clinic Passcode Lock Modal */}
-      {pinModalOpen && (
+      {/* Change Password Modal */}
+      {passwordModalOpen && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs print:hidden">
           <form
-            onSubmit={(e) => void handleUnlockSubmit(e)}
+            onSubmit={(e) => void handleChangePasswordSubmit(e)}
             className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
           >
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900">
-                <Lock className="h-5 w-5" />
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900">
+                  <KeyRound className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    Change Password
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Updating revokes other signed-in sessions.
+                  </p>
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPasswordModalOpen(false);
+                  setPasswordError(null);
+                }}
+                aria-label="Close modal"
+                className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
               <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  Unlock Clinic Access
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Enter the clinic PIN to continue (stored for this tab only).
-                </p>
+                <label
+                  htmlFor="current-password"
+                  className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                >
+                  Current Password
+                </label>
+                <input
+                  id="current-password"
+                  type="password"
+                  autoComplete="current-password"
+                  autoFocus
+                  value={currentPasswordInput}
+                  onChange={(e) => {
+                    setCurrentPasswordInput(e.target.value);
+                    if (passwordError) setPasswordError(null);
+                  }}
+                  placeholder="Enter current password"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="new-password"
+                  className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                >
+                  New Password
+                </label>
+                <input
+                  id="new-password"
+                  type="password"
+                  autoComplete="new-password"
+                  value={newPasswordInput}
+                  onChange={(e) => {
+                    setNewPasswordInput(e.target.value);
+                    if (passwordError) setPasswordError(null);
+                  }}
+                  placeholder="Minimum 8 characters"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="confirm-new-password"
+                  className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                >
+                  Confirm New Password
+                </label>
+                <input
+                  id="confirm-new-password"
+                  type="password"
+                  autoComplete="new-password"
+                  value={confirmNewPasswordInput}
+                  onChange={(e) => {
+                    setConfirmNewPasswordInput(e.target.value);
+                    if (passwordError) setPasswordError(null);
+                  }}
+                  placeholder="Re-enter new password"
+                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
               </div>
             </div>
 
-            <input
-              type="password"
-              autoComplete="off"
-              autoFocus
-              value={pinInput}
-              onChange={(e) => {
-                setPinInput(e.target.value);
-                if (pinError) {
-                  setPinError(null);
-                }
-              }}
-              placeholder="Enter clinic PIN"
-              aria-label="Clinic Access PIN"
-              className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-            />
-
-            {pinError && (
-              <p className="text-xs font-medium text-red-600 dark:text-red-400">{pinError}</p>
+            {passwordError && (
+              <p className="text-xs font-medium text-red-600 dark:text-red-400">{passwordError}</p>
             )}
 
-            <button
-              type="submit"
-              disabled={isUnlocking || !pinInput.trim()}
-              className="flex min-h-[48px] w-full items-center justify-center rounded-xl bg-[#0d6efd] px-4 py-2.5 text-sm font-bold text-white transition hover:bg-[#0b5ed7] disabled:opacity-60"
-            >
-              {isUnlocking ? 'Unlocking...' : 'Unlock'}
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPasswordModalOpen(false);
+                  setPasswordError(null);
+                }}
+                className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isChangingPassword}
+                className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-[#0d6efd] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#0b5ed7] disabled:opacity-60"
+              >
+                {isChangingPassword ? 'Updating...' : 'Update'}
+              </button>
+            </div>
           </form>
         </div>
       )}

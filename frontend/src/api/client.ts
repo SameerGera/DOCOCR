@@ -1,4 +1,5 @@
 import type {
+  ChangePasswordRequest,
   DeleteApiKeyResponse,
   DeletePrescriptionResponse,
   ExtractMeta,
@@ -7,6 +8,8 @@ import type {
   HealthResponse,
   ListModelsRequest,
   ListModelsResponse,
+  LoginRequest,
+  LogoutResponse,
   MaskedProviderSetting,
   PatientHistoryGroup,
   PatientVisitsResponse,
@@ -14,58 +17,20 @@ import type {
   PrescriptionRecord,
   PrescriptionSummary,
   ProviderType,
+  RegisterRequest,
   SaveApiKeyRequest,
   SaveApiKeyResponse,
   SettingsListResponse,
   TestApiKeyRequest,
   TestApiKeyResponse,
   UpdateModelRequest,
+  UserPublic,
 } from '../types/prescription';
 
-const PIN_SESSION_KEY = 'dococr_clinic_pin';
+let onAuthRequiredHandler: (() => void) | null = null;
 
-let onPinRequiredHandler: (() => void) | null = null;
-
-export function setOnPinRequired(handler: (() => void) | null): void {
-  onPinRequiredHandler = handler;
-}
-
-export function getStoredAppPin(): string {
-  try {
-    return sessionStorage.getItem(PIN_SESSION_KEY) ?? '';
-  } catch {
-    return '';
-  }
-}
-
-export function setStoredAppPin(pin: string): void {
-  try {
-    const cleaned = pin.trim();
-    if (cleaned) {
-      sessionStorage.setItem(PIN_SESSION_KEY, cleaned);
-    } else {
-      sessionStorage.removeItem(PIN_SESSION_KEY);
-    }
-  } catch {
-    // Ignore storage access errors.
-  }
-}
-
-export function clearStoredAppPin(): void {
-  try {
-    sessionStorage.removeItem(PIN_SESSION_KEY);
-  } catch {
-    // Ignore storage access errors.
-  }
-}
-
-function withPinHeader(headers?: HeadersInit): Headers {
-  const merged = new Headers(headers);
-  const pin = getStoredAppPin();
-  if (pin) {
-    merged.set('X-App-Pin', pin);
-  }
-  return merged;
+export function setOnAuthRequired(handler: (() => void) | null): void {
+  onAuthRequiredHandler = handler;
 }
 
 export class ApiError extends Error {
@@ -120,7 +85,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(url, {
       ...init,
-      headers: withPinHeader(init?.headers),
+      credentials: 'include',
     });
   } catch {
     throw new ApiError(0, 'Network error: unable to reach backend server.');
@@ -148,8 +113,8 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     const fallback = `Request failed with status ${response.status}`;
     const { message, code } = extractDetailAndCode(parsedBody, fallback);
-    if (response.status === 401 && code === 'PIN_REQUIRED' && onPinRequiredHandler) {
-      onPinRequiredHandler();
+    if (response.status === 401 && code === 'AUTH_REQUIRED' && onAuthRequiredHandler) {
+      onAuthRequiredHandler();
     }
     throw new ApiError(response.status, message, code);
   }
@@ -157,8 +122,69 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return parsedBody as T;
 }
 
-export function getHealth(): Promise<HealthResponse> {
+export function getHealthStatus(): Promise<HealthResponse> {
   return requestJson<HealthResponse>('/api/v1/health');
+}
+
+export async function getCurrentUser(): Promise<UserPublic | null> {
+  let response: Response;
+  try {
+    response = await fetch('/api/v1/auth/me', {
+      credentials: 'include',
+    });
+  } catch {
+    throw new ApiError(0, 'Network error: unable to reach backend server.');
+  }
+
+  if (response.status === 401) {
+    return null;
+  }
+
+  if (!response.ok) {
+    let parsedBody: unknown = null;
+    try {
+      parsedBody = await response.json();
+    } catch {
+      parsedBody = null;
+    }
+    const { message, code } = extractDetailAndCode(
+      parsedBody,
+      `Request failed with status ${response.status}`
+    );
+    throw new ApiError(response.status, message, code);
+  }
+
+  return (await response.json()) as UserPublic;
+}
+
+export function registerAccount(payload: RegisterRequest): Promise<UserPublic> {
+  return requestJson<UserPublic>('/api/v1/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function loginAccount(payload: LoginRequest): Promise<UserPublic> {
+  return requestJson<UserPublic>('/api/v1/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function logoutAccount(): Promise<LogoutResponse> {
+  return requestJson<LogoutResponse>('/api/v1/auth/logout', {
+    method: 'POST',
+  });
+}
+
+export function changePassword(payload: ChangePasswordRequest): Promise<UserPublic> {
+  return requestJson<UserPublic>('/api/v1/auth/change-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
 }
 
 export function getApiKeySettings(): Promise<SettingsListResponse> {
@@ -229,7 +255,7 @@ export async function extractPrescription(
   try {
     response = await fetch('/api/v1/prescriptions/extract', {
       method: 'POST',
-      headers: withPinHeader(),
+      credentials: 'include',
       body: formData,
       signal: controller.signal,
     });
@@ -272,8 +298,8 @@ export async function extractPrescription(
       fallback = 'LLM provider timed out (504). Try Fast mode or a faster Flash model.';
     }
     const { message, code } = extractDetailAndCode(parsedBody, fallback);
-    if (response.status === 401 && code === 'PIN_REQUIRED' && onPinRequiredHandler) {
-      onPinRequiredHandler();
+    if (response.status === 401 && code === 'AUTH_REQUIRED' && onAuthRequiredHandler) {
+      onAuthRequiredHandler();
     }
     throw new ApiError(response.status, message, code);
   }

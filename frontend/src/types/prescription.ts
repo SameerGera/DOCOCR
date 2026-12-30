@@ -94,7 +94,36 @@ export interface DeleteApiKeyResponse {
 
 export interface HealthResponse {
   status: string;
-  auth_required?: boolean;
+  auth_mode?: string;
+  registration_code_required?: boolean;
+}
+
+export interface UserPublic {
+  id: number;
+  username: string;
+  display_name: string | null;
+  created_at: string;
+}
+
+export interface RegisterRequest {
+  username: string;
+  password: string;
+  display_name?: string | null;
+  invite_code?: string | null;
+}
+
+export interface LoginRequest {
+  username: string;
+  password: string;
+}
+
+export interface ChangePasswordRequest {
+  current_password: string;
+  new_password: string;
+}
+
+export interface LogoutResponse {
+  logged_out: boolean;
 }
 
 export interface SettingsListResponse {

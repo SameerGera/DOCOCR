@@ -2,20 +2,34 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import ipaddress
+import json
 import os
+import re
+import secrets
 import tempfile
+import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 from cryptography.fernet import Fernet
 
-from app.config import get_fernet_key_env, get_fernet_key_file
+from app.config import get_auth_secret, get_fernet_key_env, get_fernet_key_file
 
 _INVISIBLE_CHARS = ("\u200b", "\u200c", "\u200d", "\ufeff")
 _BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal")
 _BLOCKED_EXACT_HOSTS = {"localhost", "metadata.google.internal"}
+_USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{2,31}$")
+_SCRYPT_N = 16384
+_SCRYPT_R = 8
+_SCRYPT_P = 1
+_SCRYPT_DKLEN = 32
+_SCRYPT_MAXMEM = 32 * 1024 * 1024
+_DEFAULT_SESSION_TTL_SECONDS = 14 * 86400
 
 
 def _write_key_file(path: Path, key: bytes) -> None:
@@ -28,26 +42,30 @@ def _write_key_file(path: Path, key: bytes) -> None:
             pass
 
 
-def get_fernet() -> Fernet:
-    """Return a Fernet instance from FERNET_KEY env, key file, or newly generated file."""
+def _get_fernet_key_bytes() -> bytes:
     env_key = get_fernet_key_env()
     if env_key:
-        return Fernet(env_key.encode("utf-8"))
+        return env_key.encode("utf-8")
 
     key_path = Path(get_fernet_key_file())
     if key_path.exists():
-        return Fernet(key_path.read_bytes().strip())
+        return key_path.read_bytes().strip()
 
     fallback_path = Path(tempfile.gettempdir()) / ".fernet.key"
     key = Fernet.generate_key()
     try:
         _write_key_file(key_path, key)
-        return Fernet(key)
+        return key
     except (OSError, PermissionError):
         if fallback_path.exists():
-            return Fernet(fallback_path.read_bytes().strip())
+            return fallback_path.read_bytes().strip()
         _write_key_file(fallback_path, key)
-        return Fernet(key)
+        return key
+
+
+def get_fernet() -> Fernet:
+    """Return a Fernet instance from FERNET_KEY env, key file, or newly generated file."""
+    return Fernet(_get_fernet_key_bytes())
 
 
 def sanitize_and_validate_api_key(provider: str, raw_key: str) -> str:
@@ -160,3 +178,128 @@ def redact_secret(text: str, secret: Optional[str]) -> str:
     if not secret:
         return text
     return text.replace(secret, "[REDACTED]")
+
+
+def normalize_and_validate_username(raw: str) -> str:
+    """Normalize (strip + lowercase) and validate a username."""
+    cleaned = (raw or "").strip().lower()
+    if not _USERNAME_RE.match(cleaned):
+        raise ValueError(
+            "Username must be 3-32 characters, start with a letter or digit, and use only letters, digits, '_', '.', or '-'."
+        )
+    return cleaned
+
+
+def hash_password(password: str) -> str:
+    """Hash a password with stdlib scrypt and a random 16-byte salt."""
+    if not isinstance(password, str) or len(password) < 8 or len(password) > 128:
+        raise ValueError("Password must be between 8 and 128 characters.")
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=_SCRYPT_N,
+        r=_SCRYPT_R,
+        p=_SCRYPT_P,
+        maxmem=_SCRYPT_MAXMEM,
+        dklen=_SCRYPT_DKLEN,
+    )
+    b64_salt = base64.b64encode(salt).decode("ascii")
+    b64_dk = base64.b64encode(dk).decode("ascii")
+    return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${b64_salt}${b64_dk}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """Verify a plaintext password against a stored scrypt hash in constant time."""
+    if not password or not stored_hash or len(password) > 128:
+        return False
+    try:
+        parts = stored_hash.split("$")
+        if len(parts) != 6 or parts[0] != "scrypt":
+            return False
+        n = int(parts[1])
+        r = int(parts[2])
+        p = int(parts[3])
+        salt = base64.b64decode(parts[4].encode("ascii"), validate=True)
+        expected_dk = base64.b64decode(parts[5].encode("ascii"), validate=True)
+        if n <= 0 or r <= 0 or p <= 0 or not salt or not expected_dk:
+            return False
+        actual_dk = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            n=n,
+            r=r,
+            p=p,
+            maxmem=max(_SCRYPT_MAXMEM, 256 * n * r),
+            dklen=len(expected_dk),
+        )
+        return hmac.compare_digest(actual_dk, expected_dk)
+    except Exception:
+        return False
+
+
+def _get_session_signing_key() -> bytes:
+    secret = get_auth_secret()
+    if secret:
+        return hashlib.sha256(secret.encode("utf-8")).digest()
+    return hmac.new(_get_fernet_key_bytes(), b"dococr-session-v1", hashlib.sha256).digest()
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(text: str) -> bytes:
+    padding = "=" * (-len(text) % 4)
+    return base64.urlsafe_b64decode((text + padding).encode("ascii"))
+
+
+def create_session_token(
+    user_id: int,
+    username: str,
+    session_version: int = 1,
+    ttl_seconds: int = _DEFAULT_SESSION_TTL_SECONDS,
+) -> str:
+    """Create an HMAC-SHA256 signed compact session token."""
+    payload = {
+        "uid": int(user_id),
+        "u": username,
+        "ver": int(session_version),
+        "exp": int(time.time()) + int(ttl_seconds),
+    }
+    payload_bytes = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    payload_b64 = _b64url_encode(payload_bytes)
+    sig = hmac.new(_get_session_signing_key(), payload_b64.encode("ascii"), hashlib.sha256).digest()
+    sig_b64 = _b64url_encode(sig)
+    return f"{payload_b64}.{sig_b64}"
+
+
+def verify_session_token(token: Optional[str]) -> Optional[dict[str, Any]]:
+    """Verify an HMAC-signed session token and return its payload if valid and unexpired."""
+    if not token or "." not in token:
+        return None
+    parts = token.split(".")
+    if len(parts) != 2:
+        return None
+    payload_b64, sig_b64 = parts
+    if not payload_b64 or not sig_b64:
+        return None
+    try:
+        expected_sig = hmac.new(
+            _get_session_signing_key(), payload_b64.encode("ascii"), hashlib.sha256
+        ).digest()
+        expected_sig_b64 = _b64url_encode(expected_sig)
+        if not hmac.compare_digest(sig_b64, expected_sig_b64):
+            return None
+        payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+        if not isinstance(payload, dict):
+            return None
+        exp = int(payload["exp"])
+        uid = int(payload["uid"])
+        ver = int(payload["ver"])
+        username = str(payload["u"])
+        if exp <= int(time.time()) or uid <= 0 or ver <= 0 or not username:
+            return None
+        return {"uid": uid, "u": username, "ver": ver, "exp": exp}
+    except Exception:
+        return None

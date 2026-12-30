@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -26,20 +27,41 @@ from app.schemas import (
 )
 from app.utils_phone import normalize_phone
 
-_CREATE_PROVIDER_SETTINGS_SQL = """
-CREATE TABLE IF NOT EXISTS provider_settings (
-    provider TEXT PRIMARY KEY,
+
+class UsernameTakenError(Exception):
+    """Raised when creating a user with a username that already exists."""
+
+
+_CREATE_USERS_SQL = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    display_name TEXT,
+    password_hash TEXT NOT NULL,
+    session_version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)
+"""
+
+_CREATE_USER_PROVIDER_SETTINGS_SQL = """
+CREATE TABLE IF NOT EXISTS user_provider_settings (
+    user_id INTEGER NOT NULL,
+    provider TEXT NOT NULL,
     encrypted_api_key TEXT NOT NULL,
     model_name TEXT NOT NULL,
     base_url TEXT,
     is_active INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, provider),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 )
 """
 
 _CREATE_PRESCRIPTIONS_SQL = """
 CREATE TABLE IF NOT EXISTS prescriptions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
     patient_phone TEXT,
     patient_name TEXT,
     visit_date TEXT,
@@ -53,7 +75,18 @@ CREATE TABLE IF NOT EXISTS prescriptions (
 """
 
 _ALTER_ADD_PHONE_SQL = "ALTER TABLE prescriptions ADD COLUMN patient_phone TEXT"
-_CREATE_PHONE_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_prescriptions_phone ON prescriptions(patient_phone)"
+_ALTER_ADD_USER_ID_SQL = "ALTER TABLE prescriptions ADD COLUMN user_id INTEGER"
+_CREATE_PHONE_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_prescriptions_phone ON prescriptions(patient_phone)"
+)
+_CREATE_USER_UPDATED_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_prescriptions_user_updated "
+    "ON prescriptions(user_id, updated_at DESC)"
+)
+_CREATE_USER_PHONE_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_prescriptions_user_phone "
+    "ON prescriptions(user_id, patient_phone)"
+)
 
 _init_cache_key: Optional[tuple[bool, str]] = None
 _init_lock: Optional[asyncio.Lock] = None
@@ -190,27 +223,39 @@ async def _create_tables() -> None:
     if is_turso_enabled():
         await _turso_pipeline(
             [
-                (_CREATE_PROVIDER_SETTINGS_SQL, []),
+                (_CREATE_USERS_SQL, []),
+                (_CREATE_USER_PROVIDER_SETTINGS_SQL, []),
                 (_CREATE_PRESCRIPTIONS_SQL, []),
             ]
         )
-        try:
-            await _turso_pipeline([(_ALTER_ADD_PHONE_SQL, [])])
-        except Exception:
-            # Column already exists on migrated databases.
-            pass
-        await _turso_pipeline([(_CREATE_PHONE_INDEX_SQL, [])])
+        for alter_sql in (_ALTER_ADD_PHONE_SQL, _ALTER_ADD_USER_ID_SQL):
+            try:
+                await _turso_pipeline([(alter_sql, [])])
+            except Exception:
+                # Column already exists on migrated databases.
+                pass
+        await _turso_pipeline(
+            [
+                (_CREATE_PHONE_INDEX_SQL, []),
+                (_CREATE_USER_UPDATED_INDEX_SQL, []),
+                (_CREATE_USER_PHONE_INDEX_SQL, []),
+            ]
+        )
         return
 
     async with _open_db() as conn:
-        await conn.execute(_CREATE_PROVIDER_SETTINGS_SQL)
+        await conn.execute(_CREATE_USERS_SQL)
+        await conn.execute(_CREATE_USER_PROVIDER_SETTINGS_SQL)
         await conn.execute(_CREATE_PRESCRIPTIONS_SQL)
-        try:
-            await conn.execute(_ALTER_ADD_PHONE_SQL)
-        except Exception:
-            # Column already exists on migrated databases.
-            pass
+        for alter_sql in (_ALTER_ADD_PHONE_SQL, _ALTER_ADD_USER_ID_SQL):
+            try:
+                await conn.execute(alter_sql)
+            except Exception:
+                # Column already exists on migrated databases.
+                pass
         await conn.execute(_CREATE_PHONE_INDEX_SQL)
+        await conn.execute(_CREATE_USER_UPDATED_INDEX_SQL)
+        await conn.execute(_CREATE_USER_PHONE_INDEX_SQL)
         await conn.commit()
 
 
@@ -229,12 +274,24 @@ async def ensure_db_initialized() -> None:
 
 
 async def init_db() -> None:
-    """Create provider_settings and prescriptions tables if they do not exist."""
+    """Create users, user_provider_settings, and prescriptions tables if missing."""
     global _init_cache_key
     async with _get_init_lock():
         target_key = _current_cache_key()
         await _create_tables()
         _init_cache_key = target_key
+
+
+def _row_to_user_dict(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "username": str(row["username"]),
+        "display_name": row["display_name"],
+        "password_hash": str(row["password_hash"]),
+        "session_version": int(row["session_version"]),
+        "created_at": str(row["created_at"]),
+        "updated_at": str(row["updated_at"]),
+    }
 
 
 def _row_to_provider_dict(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -259,24 +316,154 @@ def _row_to_record(row: Mapping[str, Any]) -> PrescriptionRecord:
     )
 
 
+async def create_user(
+    username: str,
+    password_hash: str,
+    display_name: Optional[str] = None,
+) -> dict[str, Any]:
+    """Create a new user account; raises UsernameTakenError on duplicate username."""
+    await ensure_db_initialized()
+    now = _utc_now()
+    cleaned_display = (display_name or "").strip() or None
+    insert_sql = """
+        INSERT INTO users (
+            username, display_name, password_hash, session_version, created_at, updated_at
+        )
+        VALUES (?, ?, ?, 1, ?, ?)
+    """
+    params = [username, cleaned_display, password_hash, now, now]
+
+    if is_turso_enabled():
+        try:
+            results = await _turso_pipeline([(insert_sql, params)])
+        except RuntimeError as exc:
+            if "unique constraint" in str(exc).lower():
+                raise UsernameTakenError(f"Username '{username}' is already taken") from exc
+            raise
+        last_id = results[0]["last_insert_rowid"]
+        if last_id is None:
+            raise RuntimeError("Turso did not return last_insert_rowid for user insert")
+        return {
+            "id": int(last_id),
+            "username": username,
+            "display_name": cleaned_display,
+            "password_hash": password_hash,
+            "session_version": 1,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    async with _open_db() as conn:
+        try:
+            cursor = await conn.execute(insert_sql, tuple(params))
+            await conn.commit()
+        except sqlite3.IntegrityError as exc:
+            raise UsernameTakenError(f"Username '{username}' is already taken") from exc
+        user_id = int(cursor.lastrowid)
+
+    return {
+        "id": user_id,
+        "username": username,
+        "display_name": cleaned_display,
+        "password_hash": password_hash,
+        "session_version": 1,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+
+async def get_user_by_username(username: str) -> Optional[dict[str, Any]]:
+    """Fetch a user row by normalized username."""
+    await ensure_db_initialized()
+    sql = """
+        SELECT id, username, display_name, password_hash, session_version, created_at, updated_at
+        FROM users
+        WHERE username = ?
+    """
+    if is_turso_enabled():
+        results = await _turso_pipeline([(sql, [username])])
+        rows = results[0]["rows"]
+        return _row_to_user_dict(rows[0]) if rows else None
+
+    async with _open_db() as conn:
+        cursor = await conn.execute(sql, (username,))
+        row = await cursor.fetchone()
+    return _row_to_user_dict(row) if row is not None else None
+
+
+async def get_user_by_id(user_id: int) -> Optional[dict[str, Any]]:
+    """Fetch a user row by integer ID."""
+    await ensure_db_initialized()
+    sql = """
+        SELECT id, username, display_name, password_hash, session_version, created_at, updated_at
+        FROM users
+        WHERE id = ?
+    """
+    if is_turso_enabled():
+        results = await _turso_pipeline([(sql, [int(user_id)])])
+        rows = results[0]["rows"]
+        return _row_to_user_dict(rows[0]) if rows else None
+
+    async with _open_db() as conn:
+        cursor = await conn.execute(sql, (int(user_id),))
+        row = await cursor.fetchone()
+    return _row_to_user_dict(row) if row is not None else None
+
+
+async def update_user_password(user_id: int, new_password_hash: str) -> Optional[dict[str, Any]]:
+    """Update a user's password hash and increment session_version to revoke old sessions."""
+    await ensure_db_initialized()
+    now = _utc_now()
+    update_sql = """
+        UPDATE users SET
+            password_hash = ?,
+            session_version = session_version + 1,
+            updated_at = ?
+        WHERE id = ?
+    """
+    select_sql = """
+        SELECT id, username, display_name, password_hash, session_version, created_at, updated_at
+        FROM users
+        WHERE id = ?
+    """
+    if is_turso_enabled():
+        results = await _turso_pipeline(
+            [
+                (update_sql, [new_password_hash, now, int(user_id)]),
+                (select_sql, [int(user_id)]),
+            ]
+        )
+        rows = results[-1]["rows"]
+        return _row_to_user_dict(rows[0]) if rows else None
+
+    async with _open_db() as conn:
+        await conn.execute(update_sql, (new_password_hash, now, int(user_id)))
+        await conn.commit()
+        cursor = await conn.execute(select_sql, (int(user_id),))
+        row = await cursor.fetchone()
+    return _row_to_user_dict(row) if row is not None else None
+
+
 async def upsert_provider_setting(
+    user_id: int,
     provider: str,
     encrypted_api_key: str,
     model_name: str,
     base_url: Optional[str],
     set_active: bool = True,
 ) -> dict[str, Any]:
-    """Upsert an encrypted provider setting and optionally mark it active."""
+    """Upsert an encrypted provider setting strictly scoped to user_id."""
     await ensure_db_initialized()
     now = _utc_now()
+    uid = int(user_id)
     is_active_val = 1 if set_active else 0
 
     upsert_sql = """
-        INSERT INTO provider_settings (
-            provider, encrypted_api_key, model_name, base_url, is_active, updated_at
+        INSERT INTO user_provider_settings (
+            user_id, provider, encrypted_api_key, model_name, base_url, is_active, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(provider) DO UPDATE SET
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, provider) DO UPDATE SET
             encrypted_api_key = excluded.encrypted_api_key,
             model_name = excluded.model_name,
             base_url = excluded.base_url,
@@ -285,21 +472,23 @@ async def upsert_provider_setting(
     """
     select_sql = """
         SELECT provider, encrypted_api_key, model_name, base_url, is_active, updated_at
-        FROM provider_settings
-        WHERE provider = ?
+        FROM user_provider_settings
+        WHERE user_id = ? AND provider = ?
     """
 
     if is_turso_enabled():
         statements: list[tuple[str, list[Any]]] = []
         if set_active:
-            statements.append(("UPDATE provider_settings SET is_active = 0", []))
+            statements.append(
+                ("UPDATE user_provider_settings SET is_active = 0 WHERE user_id = ?", [uid])
+            )
         statements.append(
             (
                 upsert_sql,
-                [provider, encrypted_api_key, model_name, base_url, is_active_val, now],
+                [uid, provider, encrypted_api_key, model_name, base_url, is_active_val, now],
             )
         )
-        statements.append((select_sql, [provider]))
+        statements.append((select_sql, [uid, provider]))
         results = await _turso_pipeline(statements)
         rows = results[-1]["rows"]
         if not rows:
@@ -308,48 +497,55 @@ async def upsert_provider_setting(
 
     async with _open_db() as conn:
         if set_active:
-            await conn.execute("UPDATE provider_settings SET is_active = 0")
+            await conn.execute(
+                "UPDATE user_provider_settings SET is_active = 0 WHERE user_id = ?",
+                (uid,),
+            )
         await conn.execute(
             upsert_sql,
-            (provider, encrypted_api_key, model_name, base_url, is_active_val, now),
+            (uid, provider, encrypted_api_key, model_name, base_url, is_active_val, now),
         )
         await conn.commit()
 
-        cursor = await conn.execute(select_sql, (provider,))
+        cursor = await conn.execute(select_sql, (uid, provider))
         row = await cursor.fetchone()
 
     assert row is not None
     return _row_to_provider_dict(row)
 
 
-async def list_provider_settings() -> list[dict[str, Any]]:
-    """List all stored provider settings."""
+async def list_provider_settings(user_id: int) -> list[dict[str, Any]]:
+    """List all stored provider settings belonging strictly to user_id."""
     await ensure_db_initialized()
+    uid = int(user_id)
     sql = """
         SELECT provider, encrypted_api_key, model_name, base_url, is_active, updated_at
-        FROM provider_settings
+        FROM user_provider_settings
+        WHERE user_id = ?
         ORDER BY is_active DESC, updated_at DESC, provider ASC
     """
 
     if is_turso_enabled():
-        results = await _turso_pipeline([(sql, [])])
+        results = await _turso_pipeline([(sql, [uid])])
         return [_row_to_provider_dict(row) for row in results[0]["rows"]]
 
     async with _open_db() as conn:
-        cursor = await conn.execute(sql)
+        cursor = await conn.execute(sql, (uid,))
         rows = await cursor.fetchall()
     return [_row_to_provider_dict(row) for row in rows]
 
 
 async def update_provider_model(
+    user_id: int,
     provider: str,
     model_name: str,
     base_url: Optional[str] = None,
     set_active: bool = True,
 ) -> Optional[dict[str, Any]]:
-    """Update the selected model (and optional base_url/active flag) on a saved provider row."""
+    """Update the selected model on a saved provider row belonging to user_id."""
     await ensure_db_initialized()
-    existing = await get_provider_setting(provider)
+    uid = int(user_id)
+    existing = await get_provider_setting(uid, provider)
     if existing is None:
         return None
 
@@ -358,27 +554,29 @@ async def update_provider_model(
     is_active_val = 1 if set_active else (1 if existing["is_active"] else 0)
 
     update_sql = """
-        UPDATE provider_settings SET
+        UPDATE user_provider_settings SET
             model_name = ?,
             base_url = ?,
             is_active = ?,
             updated_at = ?
-        WHERE provider = ?
+        WHERE user_id = ? AND provider = ?
     """
     select_sql = """
         SELECT provider, encrypted_api_key, model_name, base_url, is_active, updated_at
-        FROM provider_settings
-        WHERE provider = ?
+        FROM user_provider_settings
+        WHERE user_id = ? AND provider = ?
     """
 
     if is_turso_enabled():
         statements: list[tuple[str, list[Any]]] = []
         if set_active:
-            statements.append(("UPDATE provider_settings SET is_active = 0", []))
+            statements.append(
+                ("UPDATE user_provider_settings SET is_active = 0 WHERE user_id = ?", [uid])
+            )
         statements.append(
-            (update_sql, [model_name, resolved_base_url, is_active_val, now, provider])
+            (update_sql, [model_name, resolved_base_url, is_active_val, now, uid, provider])
         )
-        statements.append((select_sql, [provider]))
+        statements.append((select_sql, [uid, provider]))
         results = await _turso_pipeline(statements)
         rows = results[-1]["rows"]
         if not rows:
@@ -387,13 +585,16 @@ async def update_provider_model(
 
     async with _open_db() as conn:
         if set_active:
-            await conn.execute("UPDATE provider_settings SET is_active = 0")
+            await conn.execute(
+                "UPDATE user_provider_settings SET is_active = 0 WHERE user_id = ?",
+                (uid,),
+            )
         await conn.execute(
             update_sql,
-            (model_name, resolved_base_url, is_active_val, now, provider),
+            (model_name, resolved_base_url, is_active_val, now, uid, provider),
         )
         await conn.commit()
-        cursor = await conn.execute(select_sql, (provider,))
+        cursor = await conn.execute(select_sql, (uid, provider))
         row = await cursor.fetchone()
 
     if row is None:
@@ -401,24 +602,29 @@ async def update_provider_model(
     return _row_to_provider_dict(row)
 
 
-async def get_provider_setting(provider: Optional[str] = None) -> Optional[dict[str, Any]]:
-    """Fetch a specific provider setting, or the active/most recently updated one."""
+async def get_provider_setting(
+    user_id: int,
+    provider: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Fetch a provider setting (or active one) strictly scoped to user_id."""
     await ensure_db_initialized()
+    uid = int(user_id)
     if provider is not None:
         sql = """
             SELECT provider, encrypted_api_key, model_name, base_url, is_active, updated_at
-            FROM provider_settings
-            WHERE provider = ?
+            FROM user_provider_settings
+            WHERE user_id = ? AND provider = ?
         """
-        args: list[Any] = [provider]
+        args: list[Any] = [uid, provider]
     else:
         sql = """
             SELECT provider, encrypted_api_key, model_name, base_url, is_active, updated_at
-            FROM provider_settings
+            FROM user_provider_settings
+            WHERE user_id = ?
             ORDER BY is_active DESC, updated_at DESC
             LIMIT 1
         """
-        args = []
+        args = [uid]
 
     if is_turso_enabled():
         results = await _turso_pipeline([(sql, args)])
@@ -436,34 +642,40 @@ async def get_provider_setting(provider: Optional[str] = None) -> Optional[dict[
     return _row_to_provider_dict(row)
 
 
-async def delete_provider_setting(provider: str) -> bool:
-    """Delete a stored provider API key row by provider name."""
+async def delete_provider_setting(user_id: int, provider: str) -> bool:
+    """Delete a stored provider API key row strictly belonging to user_id."""
     await ensure_db_initialized()
-    sql = "DELETE FROM provider_settings WHERE provider = ?"
+    uid = int(user_id)
+    sql = "DELETE FROM user_provider_settings WHERE user_id = ? AND provider = ?"
 
     if is_turso_enabled():
-        results = await _turso_pipeline([(sql, [provider])])
+        results = await _turso_pipeline([(sql, [uid, provider])])
         return results[0]["affected_row_count"] > 0
 
     async with _open_db() as conn:
-        cursor = await conn.execute(sql, (provider,))
+        cursor = await conn.execute(sql, (uid, provider))
         await conn.commit()
         return cursor.rowcount > 0
 
 
-async def create_prescription(data: PrescriptionExtractionResponse) -> PrescriptionRecord:
-    """Insert a new prescription record and return it."""
+async def create_prescription(
+    user_id: int,
+    data: PrescriptionExtractionResponse,
+) -> PrescriptionRecord:
+    """Insert a new prescription record owned by user_id and return it."""
     await ensure_db_initialized()
     now = _utc_now()
+    uid = int(user_id)
     payload_json = data.model_dump_json()
     sql = """
         INSERT INTO prescriptions (
-            patient_phone, patient_name, visit_date, diagnosis, overall_confidence,
+            user_id, patient_phone, patient_name, visit_date, diagnosis, overall_confidence,
             medication_count, payload_json, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """
     params = [
+        uid,
         normalize_phone(data.patient.phone),
         data.patient.name,
         data.patient.date,
@@ -495,23 +707,25 @@ async def create_prescription(data: PrescriptionExtractionResponse) -> Prescript
     )
 
 
-async def list_prescriptions() -> list[PrescriptionSummary]:
-    """List saved prescription summaries ordered by updated_at DESC, id DESC."""
+async def list_prescriptions(user_id: int) -> list[PrescriptionSummary]:
+    """List saved prescription summaries belonging strictly to user_id."""
     await ensure_db_initialized()
+    uid = int(user_id)
     sql = """
         SELECT
             id, patient_phone, patient_name, visit_date, diagnosis, overall_confidence,
             medication_count, payload_json, created_at, updated_at
         FROM prescriptions
+        WHERE user_id = ?
         ORDER BY updated_at DESC, id DESC
     """
 
     if is_turso_enabled():
-        results = await _turso_pipeline([(sql, [])])
+        results = await _turso_pipeline([(sql, [uid])])
         rows: list[Mapping[str, Any]] = results[0]["rows"]
     else:
         async with _open_db() as conn:
-            cursor = await conn.execute(sql)
+            cursor = await conn.execute(sql, (uid,))
             rows = list(await cursor.fetchall())
 
     summaries: list[PrescriptionSummary] = []
@@ -540,20 +754,21 @@ async def list_prescriptions() -> list[PrescriptionSummary]:
     return summaries
 
 
-async def get_prescription(prescription_id: int) -> Optional[PrescriptionRecord]:
-    """Fetch a single prescription record by integer ID."""
+async def get_prescription(user_id: int, prescription_id: int) -> Optional[PrescriptionRecord]:
+    """Fetch a single prescription record owned by user_id."""
     await ensure_db_initialized()
-    sql = "SELECT * FROM prescriptions WHERE id = ?"
+    uid = int(user_id)
+    sql = "SELECT * FROM prescriptions WHERE id = ? AND user_id = ?"
 
     if is_turso_enabled():
-        results = await _turso_pipeline([(sql, [prescription_id])])
+        results = await _turso_pipeline([(sql, [int(prescription_id), uid])])
         rows = results[0]["rows"]
         if not rows:
             return None
         return _row_to_record(rows[0])
 
     async with _open_db() as conn:
-        cursor = await conn.execute(sql, (prescription_id,))
+        cursor = await conn.execute(sql, (int(prescription_id), uid))
         row = await cursor.fetchone()
     if row is None:
         return None
@@ -561,14 +776,17 @@ async def get_prescription(prescription_id: int) -> Optional[PrescriptionRecord]
 
 
 async def update_prescription(
+    user_id: int,
     prescription_id: int,
     data: PrescriptionExtractionResponse,
 ) -> Optional[PrescriptionRecord]:
-    """Update an existing prescription record by ID, or return None if missing."""
+    """Update an existing prescription record owned by user_id."""
     await ensure_db_initialized()
     now = _utc_now()
+    uid = int(user_id)
+    pid = int(prescription_id)
     payload_json = data.model_dump_json()
-    select_sql = "SELECT created_at FROM prescriptions WHERE id = ?"
+    select_sql = "SELECT created_at FROM prescriptions WHERE id = ? AND user_id = ?"
     update_sql = """
         UPDATE prescriptions SET
             patient_phone = ?,
@@ -579,7 +797,7 @@ async def update_prescription(
             medication_count = ?,
             payload_json = ?,
             updated_at = ?
-        WHERE id = ?
+        WHERE id = ? AND user_id = ?
     """
     update_params = [
         normalize_phone(data.patient.phone),
@@ -590,11 +808,12 @@ async def update_prescription(
         len(data.medications),
         payload_json,
         now,
-        prescription_id,
+        pid,
+        uid,
     ]
 
     if is_turso_enabled():
-        existing_results = await _turso_pipeline([(select_sql, [prescription_id])])
+        existing_results = await _turso_pipeline([(select_sql, [pid, uid])])
         existing_rows = existing_results[0]["rows"]
         if not existing_rows:
             return None
@@ -602,7 +821,7 @@ async def update_prescription(
         created_at = existing_rows[0]["created_at"]
     else:
         async with _open_db() as conn:
-            cursor = await conn.execute(select_sql, (prescription_id,))
+            cursor = await conn.execute(select_sql, (pid, uid))
             existing = await cursor.fetchone()
             if existing is None:
                 return None
@@ -612,43 +831,46 @@ async def update_prescription(
             created_at = existing["created_at"]
 
     return PrescriptionRecord(
-        id=prescription_id,
+        id=pid,
         created_at=created_at,
         updated_at=now,
         **data.model_dump(),
     )
 
 
-async def delete_prescription(prescription_id: int) -> bool:
-    """Delete a prescription record by ID."""
+async def delete_prescription(user_id: int, prescription_id: int) -> bool:
+    """Delete a prescription record owned by user_id."""
     await ensure_db_initialized()
-    sql = "DELETE FROM prescriptions WHERE id = ?"
+    uid = int(user_id)
+    sql = "DELETE FROM prescriptions WHERE id = ? AND user_id = ?"
 
     if is_turso_enabled():
-        results = await _turso_pipeline([(sql, [prescription_id])])
+        results = await _turso_pipeline([(sql, [int(prescription_id), uid])])
         return results[0]["affected_row_count"] > 0
 
     async with _open_db() as conn:
-        cursor = await conn.execute(sql, (prescription_id,))
+        cursor = await conn.execute(sql, (int(prescription_id), uid))
         await conn.commit()
         return cursor.rowcount > 0
 
 
-async def list_all_prescription_records() -> list[PrescriptionRecord]:
-    """Load all full prescription records ordered newest first (updated_at DESC, id DESC)."""
+async def list_all_prescription_records(user_id: int) -> list[PrescriptionRecord]:
+    """Load all full prescription records belonging strictly to user_id, newest first."""
     await ensure_db_initialized()
+    uid = int(user_id)
     sql = """
         SELECT id, payload_json, created_at, updated_at
         FROM prescriptions
+        WHERE user_id = ?
         ORDER BY updated_at DESC, id DESC
     """
 
     if is_turso_enabled():
-        results = await _turso_pipeline([(sql, [])])
+        results = await _turso_pipeline([(sql, [uid])])
         rows: list[Mapping[str, Any]] = results[0]["rows"]
     else:
         async with _open_db() as conn:
-            cursor = await conn.execute(sql)
+            cursor = await conn.execute(sql, (uid,))
             rows = list(await cursor.fetchall())
 
     records: list[PrescriptionRecord] = []

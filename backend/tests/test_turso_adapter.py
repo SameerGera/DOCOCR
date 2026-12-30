@@ -95,10 +95,20 @@ async def test_turso_create_and_get_prescription(monkeypatch: pytest.MonkeyPatch
             return _FakeResponse(
                 {
                     "results": [
-                        _ok_execute(),
-                        _ok_execute(),
-                        {"type": "ok", "response": {"type": "close"}},
+                        _ok_execute()
+                        for _ in range(len(req_list) - 1)
                     ]
+                    + [{"type": "ok", "response": {"type": "close"}}]
+                }
+            )
+        if "ALTER TABLE" in sql_0 or "CREATE INDEX" in sql_0:
+            return _FakeResponse(
+                {
+                    "results": [
+                        _ok_execute()
+                        for _ in range(len(req_list) - 1)
+                    ]
+                    + [{"type": "ok", "response": {"type": "close"}}]
                 }
             )
         if "INSERT INTO prescriptions" in sql_0:
@@ -165,11 +175,11 @@ async def test_turso_create_and_get_prescription(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(httpx, "AsyncClient", _MockAsyncClient)
 
-    created = await database.create_prescription(sample)
+    created = await database.create_prescription(1, sample)
     assert created.id == 42
     assert created.medications[0].name == "Paracetamol"
 
-    fetched = await database.get_prescription(42)
+    fetched = await database.get_prescription(1, 42)
     assert fetched is not None
     assert fetched.id == 42
     assert fetched.medications[0].name == "Paracetamol"
@@ -185,14 +195,18 @@ async def test_turso_create_and_get_prescription(monkeypatch: pytest.MonkeyPatch
         c for c in captured if "INSERT INTO prescriptions" in c["body"]["requests"][0]["stmt"]["sql"]
     )
     insert_args = insert_call["body"]["requests"][0]["stmt"]["args"]
-    # patient_phone (0), patient_name (1), visit_date (2), diagnosis (3), overall_confidence (4), medication_count (5)
-    assert insert_args[5] == {"type": "integer", "value": "1"}
+    # user_id (0), patient_phone (1), patient_name (2), visit_date (3), diagnosis (4), overall_confidence (5), medication_count (6)
+    assert insert_args[0] == {"type": "integer", "value": "1"}
+    assert insert_args[6] == {"type": "integer", "value": "1"}
 
     get_call = next(
         c for c in captured if "SELECT * FROM prescriptions" in c["body"]["requests"][0]["stmt"]["sql"]
     )
     get_args = get_call["body"]["requests"][0]["stmt"]["args"]
-    assert get_args == [{"type": "integer", "value": "42"}]
+    assert get_args == [
+        {"type": "integer", "value": "42"},
+        {"type": "integer", "value": "1"},
+    ]
 
 
 @pytest.mark.asyncio
@@ -220,14 +234,12 @@ async def test_turso_upsert_provider_setting_single_pipeline(
         ) -> _FakeResponse:
             captured.append({"url": url, "headers": headers or {}, "body": json or {}})
             reqs = (json or {})["requests"]
-            if "CREATE TABLE" in reqs[0]["stmt"]["sql"]:
+            sql_0 = reqs[0]["stmt"]["sql"]
+            if "CREATE TABLE" in sql_0 or "ALTER TABLE" in sql_0 or "CREATE INDEX" in sql_0:
                 return _FakeResponse(
                     {
-                        "results": [
-                            _ok_execute(),
-                            _ok_execute(),
-                            {"type": "ok", "response": {"type": "close"}},
-                        ]
+                        "results": [_ok_execute() for _ in range(len(reqs) - 1)]
+                        + [{"type": "ok", "response": {"type": "close"}}]
                     }
                 )
             return _FakeResponse(
@@ -263,6 +275,7 @@ async def test_turso_upsert_provider_setting_single_pipeline(
     monkeypatch.setattr(httpx, "AsyncClient", _MockAsyncClient)
 
     saved = await database.upsert_provider_setting(
+        user_id=7,
         provider="gemini",
         encrypted_api_key="enc-tok",
         model_name="gemini-2.5-flash",
@@ -273,17 +286,26 @@ async def test_turso_upsert_provider_setting_single_pipeline(
     assert saved["is_active"] is True
     assert saved["base_url"] is None
 
-    # Init runs CREATE TABLE x2, idempotent ALTER TABLE, and CREATE INDEX; upsert runs in 1 pipeline.
+    # Init runs CREATE TABLE x3, idempotent ALTER TABLE x2, and CREATE INDEX x3; upsert runs in 1 pipeline.
     upsert_calls = [
-        c for c in captured if "UPDATE provider_settings SET is_active = 0" in c["body"]["requests"][0]["stmt"]["sql"]
+        c
+        for c in captured
+        if "UPDATE user_provider_settings SET is_active = 0 WHERE user_id = ?"
+        in c["body"]["requests"][0]["stmt"]["sql"]
     ]
     assert len(upsert_calls) == 1
     upsert_reqs = upsert_calls[0]["body"]["requests"]
     assert len(upsert_reqs) == 4
-    assert "UPDATE provider_settings SET is_active = 0" in upsert_reqs[0]["stmt"]["sql"]
-    assert "INSERT INTO provider_settings" in upsert_reqs[1]["stmt"]["sql"]
-    assert upsert_reqs[1]["stmt"]["args"][4] == {"type": "integer", "value": "1"}
+    assert "UPDATE user_provider_settings SET is_active = 0 WHERE user_id = ?" in upsert_reqs[0]["stmt"]["sql"]
+    assert upsert_reqs[0]["stmt"]["args"] == [{"type": "integer", "value": "7"}]
+    assert "INSERT INTO user_provider_settings" in upsert_reqs[1]["stmt"]["sql"]
+    assert upsert_reqs[1]["stmt"]["args"][0] == {"type": "integer", "value": "7"}
+    assert upsert_reqs[1]["stmt"]["args"][5] == {"type": "integer", "value": "1"}
     assert "SELECT provider" in upsert_reqs[2]["stmt"]["sql"]
+    assert upsert_reqs[2]["stmt"]["args"] == [
+        {"type": "integer", "value": "7"},
+        {"type": "text", "value": "gemini"},
+    ]
     assert upsert_reqs[3] == {"type": "close"}
 
 

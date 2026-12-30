@@ -82,7 +82,16 @@ def api_client(tmp_path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DB_PATH", str(tmp_path / "test_prescriptions.db"))
     monkeypatch.setenv("FERNET_KEY", "")
     monkeypatch.setenv("FERNET_KEY_FILE", str(tmp_path / ".fernet.key"))
+    monkeypatch.delenv("TURSO_DATABASE_URL", raising=False)
+    monkeypatch.delenv("TURSO_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("REGISTRATION_CODE", raising=False)
+    monkeypatch.delenv("APP_ACCESS_PIN", raising=False)
     with TestClient(app) as client:
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={"username": "testuser", "password": "TestPassword123!"},
+        )
+        assert reg.status_code == 201
         yield client
 
 

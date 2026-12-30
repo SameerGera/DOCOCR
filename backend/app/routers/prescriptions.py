@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Optional
 
-from fastapi import APIRouter, File, Form, Header, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Response, UploadFile
 
 from app.database import (
     create_prescription,
@@ -15,10 +15,12 @@ from app.database import (
     list_prescriptions,
     update_prescription,
 )
+from app.deps import get_current_user
 from app.schemas import (
     PrescriptionExtractionResponse,
     PrescriptionRecord,
     PrescriptionSummary,
+    UserPublic,
 )
 from app.security import decrypt_key, validate_base_url
 from app.services.llm_router import extract_prescription, extract_prescription_with_meta
@@ -39,6 +41,7 @@ async def extract_prescription_endpoint(
     x_llm_provider: Optional[str] = Header(default=None, alias="X-LLM-Provider"),
     x_llm_model: Optional[str] = Header(default=None, alias="X-LLM-Model"),
     x_llm_base_url: Optional[str] = Header(default=None, alias="X-LLM-Base-Url"),
+    current_user: UserPublic = Depends(get_current_user),
 ) -> PrescriptionExtractionResponse:
     """Preprocess an uploaded prescription image and extract structured JSON via Vision LLM."""
     req_provider = (x_llm_provider or "").strip() or (provider or "").strip() or None
@@ -57,7 +60,7 @@ async def extract_prescription_endpoint(
         resolved_model = req_model
         resolved_base_url = req_base_url
     else:
-        stored = await get_provider_setting(req_provider)
+        stored = await get_provider_setting(current_user.id, req_provider)
         if stored is None:
             raise HTTPException(status_code=400, detail="No API key configured")
         resolved_provider = stored["provider"]
@@ -111,21 +114,27 @@ async def extract_prescription_endpoint(
 @router.post("", response_model=PrescriptionRecord, status_code=201)
 async def create_prescription_endpoint(
     payload: PrescriptionExtractionResponse,
+    current_user: UserPublic = Depends(get_current_user),
 ) -> PrescriptionRecord:
-    """Save a reviewed prescription record to SQLite."""
-    return await create_prescription(payload)
+    """Save a reviewed prescription record owned by the current user."""
+    return await create_prescription(current_user.id, payload)
 
 
 @router.get("", response_model=list[PrescriptionSummary])
-async def list_prescriptions_endpoint() -> list[PrescriptionSummary]:
-    """List saved prescription summaries ordered by updated_at DESC, id DESC."""
-    return await list_prescriptions()
+async def list_prescriptions_endpoint(
+    current_user: UserPublic = Depends(get_current_user),
+) -> list[PrescriptionSummary]:
+    """List saved prescription summaries for the current user."""
+    return await list_prescriptions(current_user.id)
 
 
 @router.get("/{prescription_id}", response_model=PrescriptionRecord)
-async def get_prescription_endpoint(prescription_id: int) -> PrescriptionRecord:
-    """Fetch a single saved prescription record."""
-    record = await get_prescription(prescription_id)
+async def get_prescription_endpoint(
+    prescription_id: int,
+    current_user: UserPublic = Depends(get_current_user),
+) -> PrescriptionRecord:
+    """Fetch a single saved prescription record owned by the current user."""
+    record = await get_prescription(current_user.id, prescription_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Prescription not found")
     return record
@@ -135,18 +144,22 @@ async def get_prescription_endpoint(prescription_id: int) -> PrescriptionRecord:
 async def update_prescription_endpoint(
     prescription_id: int,
     payload: PrescriptionExtractionResponse,
+    current_user: UserPublic = Depends(get_current_user),
 ) -> PrescriptionRecord:
-    """Update a saved prescription record."""
-    updated = await update_prescription(prescription_id, payload)
+    """Update a saved prescription record owned by the current user."""
+    updated = await update_prescription(current_user.id, prescription_id, payload)
     if updated is None:
         raise HTTPException(status_code=404, detail="Prescription not found")
     return updated
 
 
 @router.delete("/{prescription_id}")
-async def delete_prescription_endpoint(prescription_id: int) -> dict[str, object]:
-    """Delete a saved prescription record."""
-    deleted = await delete_prescription(prescription_id)
+async def delete_prescription_endpoint(
+    prescription_id: int,
+    current_user: UserPublic = Depends(get_current_user),
+) -> dict[str, object]:
+    """Delete a saved prescription record owned by the current user."""
+    deleted = await delete_prescription(current_user.id, prescription_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Prescription not found")
     return {"deleted": True, "id": prescription_id}

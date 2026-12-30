@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.database import (
     delete_provider_setting,
@@ -11,6 +11,7 @@ from app.database import (
     update_provider_model,
     upsert_provider_setting,
 )
+from app.deps import get_current_user
 from app.schemas import (
     ListModelsRequest,
     ListModelsResponse,
@@ -23,6 +24,7 @@ from app.schemas import (
     TestApiKeyRequest,
     TestApiKeyResponse,
     UpdateModelRequest,
+    UserPublic,
 )
 from app.security import (
     decrypt_key,
@@ -64,9 +66,11 @@ def _checked_base_url(base_url: str | None) -> str | None:
 
 
 @router.get("/api-key", response_model=SettingsListResponse)
-async def get_api_keys() -> SettingsListResponse:
-    """List saved providers with masked keys only."""
-    rows = await list_provider_settings()
+async def get_api_keys(
+    current_user: UserPublic = Depends(get_current_user),
+) -> SettingsListResponse:
+    """List saved providers with masked keys only for the current user."""
+    rows = await list_provider_settings(current_user.id)
     providers: list[MaskedProviderSetting] = []
     active_provider: ProviderType | None = None
     for row in rows:
@@ -78,7 +82,10 @@ async def get_api_keys() -> SettingsListResponse:
 
 
 @router.post("/api-key", response_model=SaveApiKeyResponse)
-async def save_api_key(payload: SaveApiKeyRequest) -> SaveApiKeyResponse:
+async def save_api_key(
+    payload: SaveApiKeyRequest,
+    current_user: UserPublic = Depends(get_current_user),
+) -> SaveApiKeyResponse:
     """Sanitize, verify, encrypt, and save a provider API key, returning live models."""
     try:
         clean_key = sanitize_and_validate_api_key(payload.provider, payload.api_key)
@@ -121,6 +128,7 @@ async def save_api_key(payload: SaveApiKeyRequest) -> SaveApiKeyResponse:
 
     encrypted = encrypt_key(clean_key)
     saved = await upsert_provider_setting(
+        user_id=current_user.id,
         provider=payload.provider,
         encrypted_api_key=encrypted,
         model_name=model_name,
@@ -140,14 +148,20 @@ async def save_api_key(payload: SaveApiKeyRequest) -> SaveApiKeyResponse:
 
 
 @router.delete("/api-key/{provider}")
-async def delete_api_key(provider: ProviderType) -> dict[str, object]:
+async def delete_api_key(
+    provider: ProviderType,
+    current_user: UserPublic = Depends(get_current_user),
+) -> dict[str, object]:
     """Delete the stored encrypted API key for the given provider."""
-    await delete_provider_setting(provider)
+    await delete_provider_setting(current_user.id, provider)
     return {"deleted": True, "provider": provider}
 
 
 @router.post("/models", response_model=ListModelsResponse)
-async def list_models_endpoint(payload: ListModelsRequest) -> ListModelsResponse:
+async def list_models_endpoint(
+    payload: ListModelsRequest,
+    current_user: UserPublic = Depends(get_current_user),
+) -> ListModelsResponse:
     """Discover live vision/chat models from the provider API using a submitted or saved key."""
     api_key = (payload.api_key or "").strip()
     base_url = _checked_base_url(payload.base_url)
@@ -158,7 +172,7 @@ async def list_models_endpoint(payload: ListModelsRequest) -> ListModelsResponse
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     else:
-        stored = await get_provider_setting(payload.provider)
+        stored = await get_provider_setting(current_user.id, payload.provider)
         if stored is not None:
             api_key = decrypt_key(stored["encrypted_api_key"])
             base_url = base_url or stored["base_url"]
@@ -186,7 +200,10 @@ async def list_models_endpoint(payload: ListModelsRequest) -> ListModelsResponse
 
 
 @router.patch("/model", response_model=MaskedProviderSetting)
-async def update_model_endpoint(payload: UpdateModelRequest) -> MaskedProviderSetting:
+async def update_model_endpoint(
+    payload: UpdateModelRequest,
+    current_user: UserPublic = Depends(get_current_user),
+) -> MaskedProviderSetting:
     """Persist the user's selected model on an already-saved provider row."""
     model_name = payload.model_name.strip()
     if not model_name:
@@ -197,6 +214,7 @@ async def update_model_endpoint(payload: UpdateModelRequest) -> MaskedProviderSe
         base_url = _checked_base_url(payload.base_url)
 
     updated = await update_provider_model(
+        user_id=current_user.id,
         provider=payload.provider,
         model_name=model_name,
         base_url=base_url,
@@ -211,7 +229,10 @@ async def update_model_endpoint(payload: UpdateModelRequest) -> MaskedProviderSe
 
 
 @router.post("/test-key", response_model=TestApiKeyResponse)
-async def test_saved_or_submitted_key(payload: TestApiKeyRequest) -> TestApiKeyResponse:
+async def test_saved_or_submitted_key(
+    payload: TestApiKeyRequest,
+    current_user: UserPublic = Depends(get_current_user),
+) -> TestApiKeyResponse:
     """Verify a submitted API key or the saved key for the given provider."""
     api_key = (payload.api_key or "").strip()
     model_name = payload.model_name
@@ -223,7 +244,7 @@ async def test_saved_or_submitted_key(payload: TestApiKeyRequest) -> TestApiKeyR
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     else:
-        stored = await get_provider_setting(payload.provider)
+        stored = await get_provider_setting(current_user.id, payload.provider)
         if stored is None:
             raise HTTPException(
                 status_code=400,

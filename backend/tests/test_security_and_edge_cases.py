@@ -18,9 +18,15 @@ def api_client(tmp_path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("FERNET_KEY_FILE", str(tmp_path / ".fernet.key"))
     monkeypatch.delenv("TURSO_DATABASE_URL", raising=False)
     monkeypatch.delenv("TURSO_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("REGISTRATION_CODE", raising=False)
     monkeypatch.delenv("APP_ACCESS_PIN", raising=False)
     reset_rate_limiter()
     with TestClient(app) as client:
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={"username": "sec_user", "password": "TestPassword123!"},
+        )
+        assert reg.status_code == 201
         yield client
 
 
@@ -132,26 +138,53 @@ def test_ssrf_guard_rejects_unsafe_urls_and_accepts_public_https(
     assert validate_base_url("https://openrouter.ai/api/v1") == "https://openrouter.ai/api/v1"
 
 
-def test_app_access_pin_protects_api_routes(
-    api_client: TestClient,
+def test_registration_code_enforces_invite_only_signup(
+    tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("APP_ACCESS_PIN", "4829")
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "test_invite.db"))
+    monkeypatch.setenv("FERNET_KEY", "")
+    monkeypatch.setenv("FERNET_KEY_FILE", str(tmp_path / ".fernet.key"))
+    monkeypatch.delenv("TURSO_DATABASE_URL", raising=False)
+    monkeypatch.delenv("TURSO_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("REGISTRATION_CODE", "4829")
+    reset_rate_limiter()
 
-    health = api_client.get("/api/v1/health")
-    assert health.status_code == 200
-    assert health.json() == {"status": "ok", "auth_required": True}
+    with TestClient(app) as client:
+        health = client.get("/api/v1/health")
+        assert health.status_code == 200
+        assert health.json() == {
+            "status": "ok",
+            "auth_mode": "accounts",
+            "registration_code_required": True,
+        }
 
-    unauth = api_client.get("/api/v1/settings/api-key")
-    assert unauth.status_code == 401
-    assert unauth.json()["code"] == "PIN_REQUIRED"
+        missing = client.post(
+            "/api/v1/auth/register",
+            json={"username": "invited", "password": "StrongPassword123!"},
+        )
+        assert missing.status_code == 403
 
-    wrong = api_client.get("/api/v1/settings/api-key", headers={"X-App-Pin": "0000"})
-    assert wrong.status_code == 401
-    assert wrong.json()["code"] == "PIN_REQUIRED"
+        wrong = client.post(
+            "/api/v1/auth/register",
+            json={
+                "username": "invited",
+                "password": "StrongPassword123!",
+                "invite_code": "0000",
+            },
+        )
+        assert wrong.status_code == 403
 
-    ok = api_client.get("/api/v1/settings/api-key", headers={"X-App-Pin": "4829"})
-    assert ok.status_code == 200
+        ok = client.post(
+            "/api/v1/auth/register",
+            json={
+                "username": "invited",
+                "password": "StrongPassword123!",
+                "invite_code": "4829",
+            },
+        )
+        assert ok.status_code == 201
+        assert ok.json()["username"] == "invited"
 
 
 def test_security_and_nocache_headers_present(api_client: TestClient) -> None:
