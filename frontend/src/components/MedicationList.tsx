@@ -1,15 +1,26 @@
 import { useState } from 'react';
-import { AlertTriangle, Check, Plus, X } from 'lucide-react';
-import { createEmptyMedication, type MedicationItem } from '../types/prescription';
+import { AlertTriangle, Check, Plus, Sparkles, Undo2, X } from 'lucide-react';
+import {
+  createEmptyMedication,
+  type AppliedAutoFix,
+  type MedicationItem,
+} from '../types/prescription';
 
 const FORM_OPTIONS = ['', 'Tab', 'Cap', 'Syp', 'Inj', 'Oint', 'Drops', 'Inhaler', 'Other'];
 
 interface MedicationListProps {
   medications: MedicationItem[];
   onChange: (medications: MedicationItem[]) => void;
+  autoFixes?: AppliedAutoFix[];
+  onUndoAutoFix?: (medIndex: number, originalText: string) => void;
 }
 
-export default function MedicationList({ medications, onChange }: MedicationListProps) {
+export default function MedicationList({
+  medications,
+  onChange,
+  autoFixes = [],
+  onUndoAutoFix,
+}: MedicationListProps) {
   const [expandedRows, setExpandedRows] = useState<Record<number, boolean>>({});
 
   const updateMedication = (index: number, patch: Partial<MedicationItem>) => {
@@ -62,6 +73,9 @@ export default function MedicationList({ medications, onChange }: MedicationList
         <div className="space-y-2.5">
           {medications.map((med, index) => {
             const flagged = med.confidence === 'low' || med.needs_review;
+            const autoFix = autoFixes.find(
+              (fix) => fix.field_type === 'medication' && fix.target_index === index
+            );
             const hasExtraText = Boolean(
               (med.generic_composition && med.generic_composition.trim()) ||
                 (med.instructions && med.instructions.trim())
@@ -195,6 +209,29 @@ export default function MedicationList({ medications, onChange }: MedicationList
                   >
                     + Generic / Notes
                   </button>
+                )}
+
+                {/* Hybrid OCR Auto-Fix Pill + 1-Click Undo */}
+                {autoFix && (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-violet-200 bg-violet-50/80 px-2.5 py-1.5 text-xs text-violet-900 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-200">
+                    <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
+                      <span className="truncate">
+                        Auto-fixed from &ldquo;{autoFix.original_text}&rdquo;
+                        {autoFix.match_kind === 'fuzzy' ? ' (fuzzy)' : ''}
+                      </span>
+                    </span>
+                    {onUndoAutoFix && (
+                      <button
+                        type="button"
+                        onClick={() => onUndoAutoFix(index, autoFix.original_text)}
+                        className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-md border border-violet-300 bg-white px-2.5 py-0.5 text-[11px] font-bold text-violet-800 hover:bg-violet-100 dark:border-violet-700 dark:bg-slate-900 dark:text-violet-200"
+                      >
+                        <Undo2 className="h-3 w-3" />
+                        Undo
+                      </button>
+                    )}
+                  </div>
                 )}
 
                 {/* Clinical Review Warning & Mark Verified */}

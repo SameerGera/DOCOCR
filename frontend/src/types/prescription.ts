@@ -2,6 +2,12 @@ export type ProviderType = 'gemini' | 'openai' | 'anthropic' | 'openrouter';
 
 export type ConfidenceLevel = 'high' | 'medium' | 'low';
 
+export type CorrectionFieldType = 'medication' | 'diagnosis' | 'investigation' | 'general';
+
+export type PaperSizeType = 'A4' | 'A5' | 'Letter' | 'Custom';
+
+export type CompactPadLayoutType = 'auto' | 'compact' | 'wide';
+
 export interface DoctorInfo {
   doctor_name: string | null;
   clinic_name: string | null;
@@ -35,6 +41,23 @@ export interface MedicationItem {
   uncertainty_note: string | null;
 }
 
+export interface AppliedAutoFix {
+  field_type: CorrectionFieldType;
+  target_index: number | null;
+  original_text: string;
+  corrected_text: string;
+  match_kind: 'exact' | 'fuzzy';
+}
+
+export interface FollowUpInfo {
+  interval_days: number | null;
+  interval_label: string | null;
+  follow_up_date: string | null;
+  notes: string | null;
+  source: 'extracted' | 'manual' | 'none';
+  sunday_adjusted: boolean;
+}
+
 export interface PrescriptionExtractionResponse {
   raw_transcription: string;
   overall_confidence: ConfidenceLevel;
@@ -44,7 +67,9 @@ export interface PrescriptionExtractionResponse {
   medications: MedicationItem[];
   investigations_ordered: string[];
   advice_and_followup: string;
+  follow_up?: FollowUpInfo;
   unclear_or_missed_notes: string[];
+  applied_auto_fixes?: AppliedAutoFix[];
 }
 
 export interface PrescriptionRecord extends PrescriptionExtractionResponse {
@@ -127,6 +152,65 @@ export interface LogoutResponse {
   logged_out: boolean;
 }
 
+export interface TimeSyncResponse {
+  unix_ms: number;
+  utc_iso: string;
+  source: 'google' | 'server';
+}
+
+export interface OcrCorrectionInput {
+  field_type: CorrectionFieldType;
+  wrong_text: string;
+  corrected_text: string;
+}
+
+export interface LearnCorrectionsRequest {
+  corrections: OcrCorrectionInput[];
+}
+
+export interface OcrCorrectionRecord {
+  id: number;
+  field_type: CorrectionFieldType;
+  wrong_text: string;
+  corrected_text: string;
+  times_seen: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LearnCorrectionsResponse {
+  learned_count: number;
+  corrections: OcrCorrectionRecord[];
+}
+
+export interface PrintSettings {
+  paper_size: PaperSizeType;
+  custom_width_mm: number;
+  custom_height_mm: number;
+  margin_top_mm: number;
+  margin_right_mm: number;
+  margin_bottom_mm: number;
+  margin_left_mm: number;
+  font_scale: number;
+  hide_digital_header: boolean;
+  include_template_bg: boolean;
+  compact_pad_layout: CompactPadLayoutType;
+}
+
+export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
+  paper_size: 'A4',
+  custom_width_mm: 210,
+  custom_height_mm: 297,
+  margin_top_mm: 46,
+  margin_right_mm: 12,
+  margin_bottom_mm: 48,
+  margin_left_mm: 64,
+  font_scale: 0.95,
+  hide_digital_header: true,
+  include_template_bg: false,
+  compact_pad_layout: 'auto',
+};
+
 export interface SettingsListResponse {
   active_provider: ProviderType | null;
   providers: MaskedProviderSetting[];
@@ -208,6 +292,8 @@ export interface ExtractMeta {
   llmMs?: number;
   readMode?: 'fast' | 'deep';
   repairRetried?: boolean;
+  correctionsApplied?: number;
+  autoFixesTriggered?: number;
 }
 
 export interface ExtractResult {
@@ -237,7 +323,16 @@ export function createEmptyPrescription(): PrescriptionExtractionResponse {
     medications: [],
     investigations_ordered: [],
     advice_and_followup: '',
+    follow_up: {
+      interval_days: null,
+      interval_label: null,
+      follow_up_date: null,
+      notes: null,
+      source: 'none',
+      sunday_adjusted: false,
+    },
     unclear_or_missed_notes: [],
+    applied_auto_fixes: [],
   };
 }
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import time
 from typing import Optional
 
@@ -13,6 +14,7 @@ from app.database import (
     delete_prescription,
     get_prescription,
     get_provider_setting,
+    list_ocr_corrections,
     list_prescriptions,
     update_prescription,
 )
@@ -25,6 +27,7 @@ from app.schemas import (
 )
 from app.security import decrypt_user_key, validate_base_url
 from app.services.llm_router import extract_prescription, extract_prescription_with_meta
+from app.services.postprocess import apply_ocr_corrections
 from app.services.preprocessor import MAX_FILE_BYTES, preprocess_image
 
 router = APIRouter(prefix="/api/v1/prescriptions", tags=["prescriptions"])
@@ -88,19 +91,26 @@ async def extract_prescription_endpoint(
     )
     preprocess_ms = (time.perf_counter() - t0) * 1000.0
 
+    corrections = await list_ocr_corrections(current_user.id, limit=100)
+    prompt_corrections = corrections[:35]
+
     t1 = time.perf_counter()
     # Keep monkeypatching extract_prescription in legacy tests working cleanly.
     if extract_prescription_with_meta.__module__ == "app.services.llm_router" and (
         extract_prescription.__module__ != "app.services.llm_router"
     ):
-        result = await extract_prescription(
-            image_b64=image_b64,
-            mime_type=mime_type,
-            provider=resolved_provider,
-            api_key=resolved_key,
-            model=resolved_model,
-            base_url=resolved_base_url,
-        )
+        sig = inspect.signature(extract_prescription)
+        call_kwargs = {
+            "image_b64": image_b64,
+            "mime_type": mime_type,
+            "provider": resolved_provider,
+            "api_key": resolved_key,
+            "model": resolved_model,
+            "base_url": resolved_base_url,
+        }
+        if "corrections" in sig.parameters:
+            call_kwargs["corrections"] = prompt_corrections
+        result = await extract_prescription(**call_kwargs)
         repair_retried = False
     else:
         result, repair_retried = await extract_prescription_with_meta(
@@ -111,13 +121,21 @@ async def extract_prescription_endpoint(
             model=resolved_model,
             base_url=resolved_base_url,
             read_mode=norm_mode,
+            corrections=prompt_corrections,
         )
     llm_ms = (time.perf_counter() - t1) * 1000.0
+
+    # Layer 2: deterministic per-user post-OCR auto-fix quirk
+    if isinstance(result, dict):
+        result = PrescriptionExtractionResponse.model_validate(result)
+    result = apply_ocr_corrections(result, corrections)
 
     response.headers["X-Preprocess-Ms"] = str(round(preprocess_ms))
     response.headers["X-LLM-Ms"] = str(round(llm_ms))
     response.headers["X-Read-Mode"] = norm_mode
     response.headers["X-Repair-Retried"] = "true" if repair_retried else "false"
+    response.headers["X-Corrections-Applied"] = str(len(prompt_corrections))
+    response.headers["X-Auto-Fixes-Triggered"] = str(len(result.applied_auto_fixes))
     return result
 
 

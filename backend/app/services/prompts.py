@@ -25,6 +25,8 @@ _SHARED_CLINICAL_RULES = """Follow these strict rules:
 - OMIT "confidence" when it is "high" (only emit "medium" or "low").
 - Return ONLY a single raw JSON object (no markdown fences, no commentary, no extra prose)."""
 
+from typing import Any, Optional
+
 _BASE_SCHEMA_HINT = """Schema keys (omit any null/empty keys):
 - overall_confidence: "high" | "medium" | "low" (omit if "high")
 - doctor_info: {doctor_name, clinic_name, registration_no}
@@ -33,6 +35,7 @@ _BASE_SCHEMA_HINT = """Schema keys (omit any null/empty keys):
 - medications: [{form, name, generic_composition, strength, dosage_pattern, frequency, timing, duration, instructions, confidence, needs_review, uncertainty_note}]
 - investigations_ordered: [string]
 - advice_and_followup: string
+- follow_up: { "interval_days": "integer | null (ONLY if an explicit follow-up/review interval is written, e.g. 'F/U 5d'->5, '1w'->7, '2w'->14, '1m'->30; null if no follow-up is written — NEVER guess from medication duration)", "interval_label": "string | null", "follow_up_date": "string | null (YYYY-MM-DD ONLY if an explicit follow-up date is written)", "notes": "string | null" }
 - unclear_or_missed_notes: [string]"""
 
 SYSTEM_PROMPT_FAST = (
@@ -75,6 +78,7 @@ Allowed top-level keys:
 - medications (array of objects: form, name, generic_composition, strength, dosage_pattern, frequency, timing, duration, instructions, confidence, needs_review, uncertainty_note)
 - investigations_ordered (array of strings)
 - advice_and_followup (string)
+- follow_up (object: interval_days, interval_label, follow_up_date, notes)
 - unclear_or_missed_notes (array of strings)
 
 Validation error:
@@ -82,3 +86,31 @@ Validation error:
 
 Broken output to repair:
 {broken_output}"""
+
+
+def build_system_prompt(
+    read_mode: str = "fast",
+    corrections: Optional[list[dict[str, Any]]] = None,
+) -> str:
+    """Build fast or deep Vision LLM prompt with up to 35 learned OCR spelling hints."""
+    base = SYSTEM_PROMPT_DEEP if (read_mode or "").strip().lower() == "deep" else SYSTEM_PROMPT_FAST
+    if not corrections:
+        return base
+
+    lines: list[str] = []
+    for item in corrections[:35]:
+        wrong = str(item.get("wrong_text") or "").strip()
+        corrected = str(item.get("corrected_text") or "").strip()
+        field_type = str(item.get("field_type") or "medication").strip().lower()
+        if wrong and corrected:
+            lines.append(f'- [{field_type}] "{wrong}" -> "{corrected}"')
+
+    if not lines:
+        return base
+
+    memory_block = (
+        "\n\n5. DOCTOR HANDWRITING SPELLING MEMORY (learned from this user's prior corrections):\n"
+        "When the handwriting genuinely matches one of these commonly misread terms, prefer the corrected spelling:\n"
+        + "\n".join(lines)
+    )
+    return base + memory_block

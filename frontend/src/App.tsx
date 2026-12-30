@@ -11,6 +11,7 @@ import {
 import {
   AlertCircle,
   AlertTriangle,
+  BookMarked,
   Camera,
   CheckCircle2,
   ChevronDown,
@@ -27,7 +28,10 @@ import {
   RotateCcw,
   Save,
   ScanLine,
+  SlidersHorizontal,
+  Sparkles,
   Sun,
+  Undo2,
   User,
   Users,
   X,
@@ -39,29 +43,59 @@ import {
   getApiKeySettings,
   getCurrentUser,
   getHealthStatus,
+  getPrintSettings,
+  getSyncedTime,
+  learnOcrCorrections,
   listPatients,
   logoutAccount,
   lookupPatientByPhone,
   saveApiKey,
   savePrescription,
+  savePrintSettings,
   setOnAuthRequired,
   testApiKey,
   updatePrescription,
 } from './api/client';
 import ApiKeyBar, { OPENROUTER_DEFAULT_BASE_URL } from './components/ApiKeyBar';
 import AuthScreen from './components/AuthScreen';
+import CorrectionsModal from './components/CorrectionsModal';
+import FollowUpDateBar from './components/FollowUpDateBar';
 import MedicationList from './components/MedicationList';
 import PastRecordsView from './components/PastRecordsView';
+import PrintSettingsModal, { getPaperDimensionsMm } from './components/PrintSettingsModal';
 import PrintView from './components/PrintView';
 import ScanViewer from './components/ScanViewer';
 import { useTheme } from './hooks/useTheme';
+import {
+  addDaysLocal,
+  calculateFollowUpFromExisting,
+  emptyFollowUp,
+  formatLocalIsoDate,
+  getSyncedTodayStr,
+  parseFollowUpFromText,
+  parseLocalDate,
+  shiftOffSunday,
+} from './utils/followUp';
 import { compressPrescriptionImage } from './utils/imageCompress';
 import {
+  BUNDLED_TEMPLATE_URL,
+  TEMPLATE_NONE_SENTINEL,
+  deleteLetterheadTemplate,
+  loadLetterheadTemplate,
+  resolveActiveTemplateUrl,
+  saveLetterheadTemplate,
+} from './utils/templateStorage';
+import {
+  DEFAULT_PRINT_SETTINGS,
   createEmptyPrescription,
+  type AppliedAutoFix,
+  type FollowUpInfo,
   type MaskedProviderSetting,
+  type OcrCorrectionInput,
   type PatientVisitsResponse,
   type PrescriptionExtractionResponse,
   type PrescriptionRecord,
+  type PrintSettings,
   type ProviderType,
   type SaveApiKeyResponse,
   type UserPublic,
@@ -76,6 +110,27 @@ interface ToastState {
   message: string;
 }
 
+interface OcrBaseline {
+  diagnosis: string;
+  investigations: string[];
+  medicationNames: string[];
+  autoFixes: AppliedAutoFix[];
+}
+
+const SKIP_SUNDAYS_STORAGE_KEY = 'dococr_skip_sundays';
+
+function readInitialSkipSundays(): boolean {
+  try {
+    const raw = localStorage.getItem(SKIP_SUNDAYS_STORAGE_KEY);
+    if (raw === 'false') {
+      return false;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 function vibrateLight(): void {
   try {
     navigator.vibrate?.(10);
@@ -84,12 +139,18 @@ function vibrateLight(): void {
   }
 }
 
-function getLocalTodayIso(): string {
-  const now = new Date();
-  const year = String(now.getFullYear());
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+function buildPdfFilenameTitle(
+  prescription: PrescriptionExtractionResponse,
+  testBox: boolean,
+  fallbackDate: string
+): string {
+  if (testBox) {
+    return 'Rx_Calibration_Test';
+  }
+  const rawName = (prescription.patient.name || prescription.patient.phone || 'Patient').trim();
+  const safeSlug = rawName.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'Patient';
+  const visitDate = (prescription.patient.date || fallbackDate || 'Rx').replace(/[^0-9-]/g, '');
+  return `Rx_${safeSlug}_${visitDate}`;
 }
 
 function formatApiErrorMessage(err: unknown): string {
@@ -181,6 +242,33 @@ export default function App() {
   const [copiedFromBanner, setCopiedFromBanner] = useState<string | null>(null);
   const [isSavingRecord, setIsSavingRecord] = useState(false);
 
+  // Google-synced time & Sunday-skip preference
+  const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
+  const [timeSource, setTimeSource] = useState<'google' | 'system'>('system');
+  const [skipSundays, setSkipSundays] = useState<boolean>(readInitialSkipSundays);
+
+  // Hybrid OCR Spelling Memory baseline + modal
+  const [ocrBaseline, setOcrBaseline] = useState<OcrBaseline | null>(null);
+  const [correctionsModalOpen, setCorrectionsModalOpen] = useState(false);
+
+  // Custom Print / PDF Margin settings + IndexedDB letterhead template (with built-in fallback)
+  const [printSettings, setPrintSettings] = useState<PrintSettings>(DEFAULT_PRINT_SETTINGS);
+  const [printModalOpen, setPrintModalOpen] = useState(false);
+  const [isSavingPrint, setIsSavingPrint] = useState(false);
+  const [storedTemplateValue, setStoredTemplateValue] = useState<string | null>(null);
+  const [bundledTemplateAvailable, setBundledTemplateAvailable] = useState(false);
+  const [testBoxMode, setTestBoxMode] = useState(false);
+
+  const letterheadDataUrl = resolveActiveTemplateUrl(
+    storedTemplateValue,
+    bundledTemplateAvailable
+  );
+  const usingBundledTemplate = Boolean(
+    bundledTemplateAvailable && storedTemplateValue === null
+  );
+
+  const syncedTodayStr = getSyncedTodayStr(clockOffsetMs);
+
   // Investigations chip input
   const [investigationInput, setInvestigationInput] = useState('');
 
@@ -247,6 +335,12 @@ export default function App() {
     setPrescription(createEmptyPrescription());
     setActiveRecordId(null);
     setCopiedFromBanner(null);
+    setOcrBaseline(null);
+    setCorrectionsModalOpen(false);
+    setPrintSettings(DEFAULT_PRINT_SETTINGS);
+    setPrintModalOpen(false);
+    setStoredTemplateValue(null);
+    setTestBoxMode(false);
     setInvestigationInput('');
     setShowRawOcr(false);
     setPasswordModalOpen(false);
@@ -276,8 +370,12 @@ export default function App() {
 
   const loadInitialSettings = useCallback(async () => {
     try {
-      const data = await getApiKeySettings();
+      const [data, savedPrint] = await Promise.all([
+        getApiKeySettings(),
+        getPrintSettings().catch(() => DEFAULT_PRINT_SETTINGS),
+      ]);
       setSavedProviders(data.providers);
+      setPrintSettings(savedPrint);
       const chosenProvider = data.active_provider;
       if (chosenProvider) {
         setProvider(chosenProvider);
@@ -304,6 +402,192 @@ export default function App() {
       setSettingsLoaded(true);
     }
   }, [showToast, refreshPatientCount, clearSessionState]);
+
+  // Sync current time with Google HTTP Date header once on mount (fallback: local clock)
+  useEffect(() => {
+    let active = true;
+    const syncClock = async () => {
+      try {
+        const res = await getSyncedTime();
+        if (!active) {
+          return;
+        }
+        if (res.source === 'google' && Number.isFinite(res.unix_ms)) {
+          setClockOffsetMs(res.unix_ms - Date.now());
+          setTimeSource('google');
+        } else {
+          setClockOffsetMs(0);
+          setTimeSource('system');
+        }
+      } catch {
+        if (active) {
+          setClockOffsetMs(0);
+          setTimeSource('system');
+        }
+      }
+    };
+    void syncClock();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Probe whether built-in clinic pad template asset exists in frontend/public/
+  useEffect(() => {
+    let active = true;
+    const probe = new Image();
+    probe.onload = () => {
+      if (active) {
+        setBundledTemplateAvailable(true);
+      }
+    };
+    probe.onerror = () => {
+      if (active) {
+        setBundledTemplateAvailable(false);
+      }
+    };
+    probe.src = BUNDLED_TEMPLATE_URL;
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Load local letterhead template (or explicit "none" sentinel) from IndexedDB per user
+  useEffect(() => {
+    if (!currentUser) {
+      setStoredTemplateValue(null);
+      return;
+    }
+    let active = true;
+    void loadLetterheadTemplate(currentUser.id).then((val) => {
+      if (active) {
+        setStoredTemplateValue(val);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentUser]);
+
+  // Persist Skip Sundays toggle locally
+  const handleSkipSundaysChange = useCallback((next: boolean) => {
+    setSkipSundays(next);
+    try {
+      localStorage.setItem(SKIP_SUNDAYS_STORAGE_KEY, next ? 'true' : 'false');
+    } catch {
+      // Ignore storage access errors.
+    }
+    setPrescription((prev) => {
+      const fu = prev.follow_up;
+      if (!fu || (!fu.follow_up_date && !fu.interval_days)) {
+        return prev;
+      }
+      if (fu.source === 'manual') {
+        return prev;
+      }
+      return {
+        ...prev,
+        follow_up: calculateFollowUpFromExisting(prev, prev.patient.date, next),
+      };
+    });
+  }, []);
+
+  // Inject dynamic @page CSS matching user's print margins & paper size
+  useEffect(() => {
+    const styleId = 'dococr-print-page-style';
+    let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = styleId;
+      document.head.appendChild(styleEl);
+    }
+    const dims = getPaperDimensionsMm(printSettings);
+    const fullBleedBg = Boolean(
+      !testBoxMode && printSettings.include_template_bg && letterheadDataUrl
+    );
+    const marginCss = fullBleedBg
+      ? '0'
+      : `${printSettings.margin_top_mm}mm ${printSettings.margin_right_mm}mm ${printSettings.margin_bottom_mm}mm ${printSettings.margin_left_mm}mm`;
+    styleEl.textContent = `@page { size: ${dims.w}mm ${dims.h}mm; margin: ${marginCss}; }`;
+  }, [printSettings, letterheadDataUrl, testBoxMode]);
+
+  const triggerCleanPrint = useCallback(
+    (isTestBox: boolean) => {
+      setTestBoxMode(isTestBox);
+      const originalTitle = document.title;
+      document.title = buildPdfFilenameTitle(prescription, isTestBox, syncedTodayStr);
+      let restored = false;
+      const restore = () => {
+        if (restored) {
+          return;
+        }
+        restored = true;
+        document.title = originalTitle;
+        setTestBoxMode(false);
+        window.removeEventListener('afterprint', restore);
+      };
+      window.addEventListener('afterprint', restore);
+      window.setTimeout(() => {
+        window.print();
+        window.setTimeout(restore, 2000);
+      }, 60);
+    },
+    [prescription, syncedTodayStr]
+  );
+
+  const handleSavePrintSettings = async (next: PrintSettings): Promise<boolean> => {
+    setIsSavingPrint(true);
+    try {
+      const saved = await savePrintSettings(next);
+      setPrintSettings(saved);
+      vibrateLight();
+      showToast('success', 'Print margins & pad settings saved.');
+      return true;
+    } catch (err) {
+      showToast('error', formatApiErrorMessage(err));
+      return false;
+    } finally {
+      setIsSavingPrint(false);
+    }
+  };
+
+  const handleSaveAndPrint = async (next: PrintSettings) => {
+    const ok = await handleSavePrintSettings(next);
+    if (ok) {
+      setPrintModalOpen(false);
+      triggerCleanPrint(false);
+    }
+  };
+
+  const handlePrintTestBox = async (next: PrintSettings) => {
+    setPrintSettings(next);
+    triggerCleanPrint(true);
+  };
+
+  const handleUploadLetterhead = async (dataUrl: string) => {
+    setStoredTemplateValue(dataUrl);
+    if (currentUser) {
+      await saveLetterheadTemplate(currentUser.id, dataUrl);
+    }
+    showToast('success', 'Letterhead guide saved locally for alignment.');
+  };
+
+  const handleUseBuiltInTemplate = async () => {
+    setStoredTemplateValue(null);
+    if (currentUser) {
+      await deleteLetterheadTemplate(currentUser.id);
+    }
+    showToast('info', 'Switched to built-in clinic pad template.');
+  };
+
+  const handleRemoveLetterhead = async () => {
+    setStoredTemplateValue(TEMPLATE_NONE_SENTINEL);
+    if (currentUser) {
+      await saveLetterheadTemplate(currentUser.id, TEMPLATE_NONE_SENTINEL);
+    }
+    setPrintSettings((prev) => ({ ...prev, include_template_bg: false }));
+    showToast('info', 'Letterhead guide removed.');
+  };
 
   // Check health metadata + existing session cookie on mount
   useEffect(() => {
@@ -580,18 +864,44 @@ export default function App() {
           totalMs,
           readMode: meta.readMode ?? readMode,
         });
-        setPrescription(extracted);
+
+        const baseDateForFu =
+          extracted.patient.date && parseLocalDate(extracted.patient.date)
+            ? extracted.patient.date
+            : syncedTodayStr;
+        const computedFollowUp = calculateFollowUpFromExisting(
+          extracted,
+          baseDateForFu,
+          skipSundays
+        );
+        const nextRx: PrescriptionExtractionResponse = {
+          ...extracted,
+          follow_up: computedFollowUp,
+          applied_auto_fixes: extracted.applied_auto_fixes ?? [],
+        };
+        setPrescription(nextRx);
+        setOcrBaseline({
+          diagnosis: nextRx.clinical.diagnosis,
+          investigations: [...nextRx.investigations_ordered],
+          medicationNames: nextRx.medications.map((m) => m.name),
+          autoFixes: [...(nextRx.applied_auto_fixes ?? [])],
+        });
         vibrateLight();
-        const flaggedCount = extracted.medications.filter(
+        const flaggedCount = nextRx.medications.filter(
           (med) => med.needs_review || med.confidence === 'low'
         ).length;
-        if (flaggedCount > 0 || extracted.overall_confidence === 'low') {
+        const autoFixCount = (nextRx.applied_auto_fixes ?? []).length;
+        const autoFixNote =
+          autoFixCount > 0
+            ? ` · Auto-fixed ${autoFixCount} spelling${autoFixCount === 1 ? '' : 's'}`
+            : '';
+        if (flaggedCount > 0 || nextRx.overall_confidence === 'low') {
           showToast(
             'info',
-            `Prescription scanned. Please review ${flaggedCount || 'flagged'} item${flaggedCount === 1 ? '' : 's'} against the original scan.`
+            `Prescription scanned. Please review ${flaggedCount || 'flagged'} item${flaggedCount === 1 ? '' : 's'} against the original scan${autoFixNote}.`
           );
         } else {
-          showToast('success', 'Prescription extracted successfully.');
+          showToast('success', `Prescription extracted successfully${autoFixNote}.`);
         }
       } catch (err) {
         showToast('error', formatApiErrorMessage(err));
@@ -600,7 +910,7 @@ export default function App() {
         setIsScanning(false);
       }
     },
-    [provider, modelName, baseUrl, readMode, showToast]
+    [provider, modelName, baseUrl, readMode, showToast, syncedTodayStr, skipSundays]
   );
 
   // Global Ctrl+V / Cmd+V clipboard image paste listener
@@ -705,29 +1015,253 @@ export default function App() {
     void refreshPatientCount();
   }, [refreshPatientCount]);
 
+  const handleUndoMedAutoFix = (medIndex: number, originalText: string) => {
+    setPrescription((prev) => ({
+      ...prev,
+      medications: prev.medications.map((m, idx) =>
+        idx === medIndex ? { ...m, name: originalText } : m
+      ),
+      applied_auto_fixes: (prev.applied_auto_fixes ?? []).filter(
+        (f) => !(f.field_type === 'medication' && f.target_index === medIndex)
+      ),
+    }));
+    // Update baseline so undoing an auto-fix does not re-learn the wrong spelling
+    setOcrBaseline((prev) =>
+      prev
+        ? {
+            ...prev,
+            medicationNames: prev.medicationNames.map((n, idx) =>
+              idx === medIndex ? originalText : n
+            ),
+            autoFixes: prev.autoFixes.filter(
+              (f) => !(f.field_type === 'medication' && f.target_index === medIndex)
+            ),
+          }
+        : null
+    );
+  };
+
+  const handleUndoDiagnosisAutoFix = (originalText: string) => {
+    setPrescription((prev) => ({
+      ...prev,
+      clinical: { ...prev.clinical, diagnosis: originalText },
+      applied_auto_fixes: (prev.applied_auto_fixes ?? []).filter(
+        (f) => f.field_type !== 'diagnosis'
+      ),
+    }));
+    setOcrBaseline((prev) =>
+      prev
+        ? {
+            ...prev,
+            diagnosis: originalText,
+            autoFixes: prev.autoFixes.filter((f) => f.field_type !== 'diagnosis'),
+          }
+        : null
+    );
+  };
+
+  const handleUndoInvestigationAutoFix = (invIndex: number, originalText: string) => {
+    setPrescription((prev) => ({
+      ...prev,
+      investigations_ordered: prev.investigations_ordered.map((inv, idx) =>
+        idx === invIndex ? originalText : inv
+      ),
+      applied_auto_fixes: (prev.applied_auto_fixes ?? []).filter(
+        (f) => !(f.field_type === 'investigation' && f.target_index === invIndex)
+      ),
+    }));
+    setOcrBaseline((prev) =>
+      prev
+        ? {
+            ...prev,
+            investigations: prev.investigations.map((inv, idx) =>
+              idx === invIndex ? originalText : inv
+            ),
+            autoFixes: prev.autoFixes.filter(
+              (f) => !(f.field_type === 'investigation' && f.target_index === invIndex)
+            ),
+          }
+        : null
+    );
+  };
+
+  const handleAdviceChange = (nextAdvice: string) => {
+    setPrescription((prev) => {
+      const currentFu = prev.follow_up ?? emptyFollowUp();
+      // Preserve manually picked dates untouched
+      if (currentFu.source === 'manual') {
+        return { ...prev, advice_and_followup: nextAdvice };
+      }
+      const parsed = parseFollowUpFromText(nextAdvice);
+      const baseDate = parseLocalDate(prev.patient.date) ?? parseLocalDate(syncedTodayStr) ?? new Date();
+      let nextFu: FollowUpInfo = { ...currentFu };
+
+      if (parsed.explicitDate) {
+        const exp = parseLocalDate(parsed.explicitDate);
+        if (exp) {
+          const shifted = shiftOffSunday(exp, skipSundays);
+          nextFu = {
+            ...currentFu,
+            interval_days: null,
+            interval_label: null,
+            follow_up_date: formatLocalIsoDate(shifted.date),
+            source: 'extracted',
+            sunday_adjusted: shifted.adjusted,
+          };
+        }
+      } else if (parsed.intervalDays && parsed.intervalDays >= 1) {
+        const target = addDaysLocal(baseDate, parsed.intervalDays);
+        const shifted = shiftOffSunday(target, skipSundays);
+        nextFu = {
+          ...currentFu,
+          interval_days: parsed.intervalDays,
+          interval_label: parsed.intervalLabel,
+          follow_up_date: formatLocalIsoDate(shifted.date),
+          source: 'extracted',
+          sunday_adjusted: shifted.adjusted,
+        };
+      } else if (currentFu.source === 'extracted') {
+        // User deleted the explicit follow-up phrase from the textarea
+        nextFu = emptyFollowUp();
+      }
+      return {
+        ...prev,
+        advice_and_followup: nextAdvice,
+        follow_up: nextFu,
+      };
+    });
+  };
+
+  const handlePatientDateChange = (rawDate: string) => {
+    const cleaned = rawDate || null;
+    setPrescription((prev) => {
+      const fu = prev.follow_up ?? emptyFollowUp();
+      if (fu.source === 'extracted' && fu.interval_days && fu.interval_days >= 1) {
+        const base = parseLocalDate(cleaned) ?? parseLocalDate(syncedTodayStr) ?? new Date();
+        const shifted = shiftOffSunday(addDaysLocal(base, fu.interval_days), skipSundays);
+        return {
+          ...prev,
+          patient: { ...prev.patient, date: cleaned },
+          follow_up: {
+            ...fu,
+            follow_up_date: formatLocalIsoDate(shifted.date),
+            sunday_adjusted: shifted.adjusted,
+          },
+        };
+      }
+      return {
+        ...prev,
+        patient: { ...prev.patient, date: cleaned },
+      };
+    });
+  };
+
   const handleSaveRecord = async () => {
     setIsSavingRecord(true);
     const hasPhone = Boolean((prescription.patient.phone ?? '').replace(/\D+/g, '').length >= 7);
+
+    // Strip ephemeral applied_auto_fixes before persisting
+    const cleanPayload: PrescriptionExtractionResponse = {
+      ...prescription,
+      applied_auto_fixes: [],
+    };
+
     try {
+      let learnedNote = '';
+      if (ocrBaseline) {
+        const diffs: OcrCorrectionInput[] = [];
+        // Diff medications
+        ocrBaseline.medicationNames.forEach((origName, idx) => {
+          const currentName = (prescription.medications[idx]?.name ?? '').trim();
+          const wasAutoFixed = ocrBaseline.autoFixes.some(
+            (f) => f.field_type === 'medication' && f.target_index === idx
+          );
+          if (
+            !wasAutoFixed &&
+            origName.trim().length >= 2 &&
+            currentName.length >= 2 &&
+            origName.trim().toUpperCase() !== '[ILLEGIBLE]' &&
+            origName.trim().toLowerCase() !== currentName.toLowerCase()
+          ) {
+            diffs.push({
+              field_type: 'medication',
+              wrong_text: origName.trim(),
+              corrected_text: currentName,
+            });
+          }
+        });
+        // Diff diagnosis
+        const origDx = ocrBaseline.diagnosis.trim();
+        const currDx = prescription.clinical.diagnosis.trim();
+        const dxAutoFixed = ocrBaseline.autoFixes.some((f) => f.field_type === 'diagnosis');
+        if (
+          !dxAutoFixed &&
+          origDx.length >= 2 &&
+          currDx.length >= 2 &&
+          origDx.toUpperCase() !== '[ILLEGIBLE]' &&
+          origDx.toLowerCase() !== currDx.toLowerCase()
+        ) {
+          diffs.push({
+            field_type: 'diagnosis',
+            wrong_text: origDx,
+            corrected_text: currDx,
+          });
+        }
+        // Diff investigations
+        ocrBaseline.investigations.forEach((origInv, idx) => {
+          const currInv = (prescription.investigations_ordered[idx] ?? '').trim();
+          const invAutoFixed = ocrBaseline.autoFixes.some(
+            (f) => f.field_type === 'investigation' && f.target_index === idx
+          );
+          if (
+            !invAutoFixed &&
+            origInv.trim().length >= 2 &&
+            currInv.length >= 2 &&
+            origInv.trim().toLowerCase() !== currInv.toLowerCase()
+          ) {
+            diffs.push({
+              field_type: 'investigation',
+              wrong_text: origInv.trim(),
+              corrected_text: currInv,
+            });
+          }
+        });
+
+        if (diffs.length > 0) {
+          try {
+            const learned = await learnOcrCorrections({ corrections: diffs });
+            if (learned.learned_count > 0) {
+              learnedNote = ` · Learned ${learned.learned_count} spelling ${
+                learned.learned_count === 1 ? 'fix' : 'fixes'
+              }`;
+            }
+          } catch {
+            // Non-blocking learning call
+          }
+        }
+      }
+
       if (activeRecordId !== null) {
-        const updated = await updatePrescription(activeRecordId, prescription);
-        setPrescription(updated);
+        const updated = await updatePrescription(activeRecordId, cleanPayload);
+        setPrescription({ ...updated, applied_auto_fixes: [] });
+        setOcrBaseline(null);
         showToast(
           hasPhone ? 'success' : 'info',
           hasPhone
-            ? `Updated prescription record #${updated.id}.`
-            : `Updated #${updated.id} without phone number — add a phone number for easier lookup.`
+            ? `Updated prescription record #${updated.id}${learnedNote}.`
+            : `Updated #${updated.id} without phone number${learnedNote}.`
         );
       } else {
-        const created = await savePrescription(prescription);
+        const created = await savePrescription(cleanPayload);
         setActiveRecordId(created.id);
-        setPrescription(created);
+        setPrescription({ ...created, applied_auto_fixes: [] });
+        setOcrBaseline(null);
         setCopiedFromBanner(null);
         showToast(
           hasPhone ? 'success' : 'info',
           hasPhone
-            ? `Saved prescription record #${created.id}.`
-            : `Saved without phone number — add a phone number for easier lookup.`
+            ? `Saved prescription record #${created.id}${learnedNote}.`
+            : `Saved without phone number — add a phone number for easier lookup${learnedNote}.`
         );
       }
       vibrateLight();
@@ -739,9 +1273,92 @@ export default function App() {
     }
   };
 
+  const handleNewVisitFromLatest = useCallback(
+    (latestVisit: PrescriptionRecord) => {
+      const today = syncedTodayStr;
+      const sourceLabel =
+        latestVisit.patient.name?.trim() ||
+        latestVisit.patient.phone?.trim() ||
+        'Unnamed Patient';
+      const sourceDate =
+        latestVisit.patient.date?.trim() ||
+        (latestVisit.updated_at ? latestVisit.updated_at.slice(0, 10) : 'last visit');
+
+      // Recalculate follow-up from today ONLY if previous visit had an explicit interval (NO guessing)
+      let nextFollowUp = emptyFollowUp();
+      const prevInterval = latestVisit.follow_up?.interval_days;
+      if (prevInterval && prevInterval >= 1 && prevInterval <= 365) {
+        const base = parseLocalDate(today) ?? new Date();
+        const shifted = shiftOffSunday(addDaysLocal(base, prevInterval), skipSundays);
+        nextFollowUp = {
+          interval_days: prevInterval,
+          interval_label: latestVisit.follow_up?.interval_label ?? `After ${prevInterval} days`,
+          follow_up_date: formatLocalIsoDate(shifted.date),
+          notes: latestVisit.follow_up?.notes ?? null,
+          source: 'extracted',
+          sunday_adjusted: shifted.adjusted,
+        };
+      } else {
+        const parsed = parseFollowUpFromText(latestVisit.advice_and_followup);
+        if (parsed.intervalDays && parsed.intervalDays >= 1) {
+          const base = parseLocalDate(today) ?? new Date();
+          const shifted = shiftOffSunday(addDaysLocal(base, parsed.intervalDays), skipSundays);
+          nextFollowUp = {
+            interval_days: parsed.intervalDays,
+            interval_label: parsed.intervalLabel,
+            follow_up_date: formatLocalIsoDate(shifted.date),
+            notes: latestVisit.follow_up?.notes ?? null,
+            source: 'extracted',
+            sunday_adjusted: shifted.adjusted,
+          };
+        }
+      }
+
+      setPrescription({
+        raw_transcription: '',
+        overall_confidence: 'high',
+        doctor_info: { ...latestVisit.doctor_info },
+        patient: {
+          phone: latestVisit.patient.phone ?? null,
+          name: latestVisit.patient.name,
+          age_sex: latestVisit.patient.age_sex,
+          date: today,
+        },
+        clinical: {
+          vitals_and_complaints: latestVisit.clinical.vitals_and_complaints,
+          diagnosis: latestVisit.clinical.diagnosis,
+        },
+        medications: latestVisit.medications.map((med) => ({
+          ...med,
+          needs_review: false,
+          uncertainty_note: null,
+        })),
+        investigations_ordered: [...latestVisit.investigations_ordered],
+        advice_and_followup: latestVisit.advice_and_followup,
+        follow_up: nextFollowUp,
+        unclear_or_missed_notes: [],
+        applied_auto_fixes: [],
+      });
+      setActiveRecordId(null);
+      setOcrBaseline(null);
+      setScanFile(null);
+      setMobileViewerOpen(false);
+      setShowRawOcr(false);
+      setLastScanTiming(null);
+      setCopiedFromBanner(
+        `New Visit for ${sourceLabel} — copied from last visit (${sourceDate}) including diagnosis & Rx. Saving creates a new visit.`
+      );
+      setActiveTab('editor');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      vibrateLight();
+      showToast('success', 'Started new visit copied from most recent prescription.');
+    },
+    [syncedTodayStr, skipSundays, showToast]
+  );
+
   const handleCopyToNewRx = useCallback(
     (visit: PrescriptionRecord, mode: 'all' | 'meds_and_dx') => {
-      const today = getLocalTodayIso();
+      const today = syncedTodayStr;
       const copiedMeds = visit.medications.map((med) => ({
         ...med,
         needs_review: false,
@@ -772,10 +1389,13 @@ export default function App() {
         medications: copiedMeds,
         investigations_ordered: mode === 'all' ? [...visit.investigations_ordered] : [],
         advice_and_followup: mode === 'all' ? visit.advice_and_followup : '',
+        follow_up: emptyFollowUp(),
         unclear_or_missed_notes: [],
+        applied_auto_fixes: [],
       });
 
       setActiveRecordId(null);
+      setOcrBaseline(null);
       setScanFile(null);
       setMobileViewerOpen(false);
       setShowRawOcr(false);
@@ -793,7 +1413,7 @@ export default function App() {
           : 'Copied medications & diagnosis into a new draft.'
       );
     },
-    [showToast]
+    [showToast, syncedTodayStr]
   );
 
   const handleEditHistoricalRecord = useCallback(
@@ -807,9 +1427,12 @@ export default function App() {
         medications: visit.medications.map((med) => ({ ...med })),
         investigations_ordered: [...visit.investigations_ordered],
         advice_and_followup: visit.advice_and_followup,
+        follow_up: visit.follow_up ? { ...visit.follow_up } : emptyFollowUp(),
         unclear_or_missed_notes: [...visit.unclear_or_missed_notes],
+        applied_auto_fixes: [],
       });
       setActiveRecordId(visit.id);
+      setOcrBaseline(null);
       setScanFile(null);
       setCopiedFromBanner(null);
       setLastScanTiming(null);
@@ -828,10 +1451,11 @@ export default function App() {
         phone: phone?.trim() || null,
         name: patientName.trim() || null,
         age_sex: ageSex,
-        date: getLocalTodayIso(),
+        date: syncedTodayStr,
       };
       setPrescription(blank);
       setActiveRecordId(null);
+      setOcrBaseline(null);
       setScanFile(null);
       setCopiedFromBanner(null);
       setLastScanTiming(null);
@@ -842,12 +1466,13 @@ export default function App() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
       showToast('info', 'Started a new blank prescription.');
     },
-    [showToast]
+    [showToast, syncedTodayStr]
   );
 
   const handleClearForm = () => {
     setPrescription(createEmptyPrescription());
     setActiveRecordId(null);
+    setOcrBaseline(null);
     setScanFile(null);
     setCopiedFromBanner(null);
     setLastScanTiming(null);
@@ -937,6 +1562,15 @@ export default function App() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setCorrectionsModalOpen(true)}
+              aria-label="OCR spelling memory"
+              title="OCR Spelling Memory"
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-slate-200 bg-white text-violet-700 dark:border-slate-800 dark:bg-slate-900 dark:text-violet-400"
+            >
+              <BookMarked className="h-4 w-4" />
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1035,6 +1669,17 @@ export default function App() {
                 </span>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setCorrectionsModalOpen(true)}
+              aria-label="OCR spelling memory"
+              title="OCR Spelling Memory"
+              className="inline-flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-violet-700 shadow-xs transition hover:bg-violet-50 dark:border-slate-800 dark:bg-slate-900 dark:text-violet-400 dark:hover:bg-violet-950/40"
+            >
+              <BookMarked className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Memory</span>
+            </button>
 
             <span
               title={`Signed in as @${currentUser.username}`}
@@ -1230,11 +1875,22 @@ export default function App() {
 
                   <button
                     type="button"
-                    onClick={() => window.print()}
+                    onClick={() => triggerCleanPrint(false)}
                     className="flex min-h-[48px] items-center justify-center gap-2 rounded-lg bg-[#0d6efd] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#0b5ed7]"
                   >
                     <Printer className="h-4 w-4 shrink-0" />
                     <span>Print</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPrintModalOpen(true)}
+                    aria-label="Print margins and letterhead calibration"
+                    title="Margins & Letterhead Pad Calibration"
+                    className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-3 text-xs font-bold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    <SlidersHorizontal className="h-4 w-4 shrink-0" />
+                    <span>Margins</span>
                   </button>
                 </div>
 
@@ -1425,6 +2081,15 @@ export default function App() {
                         {phoneMatch.visit_count === 1 ? 'visit' : 'visits'}
                       </span>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {phoneMatch.visits.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleNewVisitFromLatest(phoneMatch.visits[0])}
+                            className="min-h-[40px] rounded-lg bg-[#1e823b] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#17692f] sm:min-h-[32px]"
+                          >
+                            New Visit (Copy Last Rx)
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -1522,12 +2187,7 @@ export default function App() {
                       id="patient-date"
                       type="text"
                       value={prescription.patient.date ?? ''}
-                      onChange={(e) =>
-                        setPrescription((prev) => ({
-                          ...prev,
-                          patient: { ...prev.patient, date: e.target.value || null },
-                        }))
-                      }
+                      onChange={(e) => handlePatientDateChange(e.target.value)}
                       placeholder="YYYY-MM-DD"
                       className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[38px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                     />
@@ -1536,12 +2196,28 @@ export default function App() {
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <label
-                      htmlFor="vitals-complaints"
-                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
-                    >
-                      Vitals / Complaints
-                    </label>
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="vitals-complaints"
+                        className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+                      >
+                        Vitals / Complaints
+                      </label>
+                      {prescription.clinical.vitals_and_complaints.trim() && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPrescription((prev) => ({
+                              ...prev,
+                              clinical: { ...prev.clinical, vitals_and_complaints: '' },
+                            }))
+                          }
+                          className="text-[10px] font-semibold text-slate-500 underline hover:text-red-600 dark:text-slate-400"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
                     <input
                       id="vitals-complaints"
                       type="text"
@@ -1577,6 +2253,28 @@ export default function App() {
                       placeholder="Clinical Diagnosis"
                       className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[38px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                     />
+                    {(() => {
+                      const dxFix = (prescription.applied_auto_fixes ?? []).find(
+                        (f) => f.field_type === 'diagnosis'
+                      );
+                      if (!dxFix) return null;
+                      return (
+                        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-violet-200 bg-violet-50/80 px-2.5 py-1 text-[11px] text-violet-900 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-200">
+                          <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                            <Sparkles className="h-3 w-3 shrink-0" />
+                            Auto-fixed from &ldquo;{dxFix.original_text}&rdquo;
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleUndoDiagnosisAutoFix(dxFix.original_text)}
+                            className="inline-flex shrink-0 items-center gap-1 rounded border border-violet-300 bg-white px-2 py-0.5 text-[10px] font-bold text-violet-800 dark:border-violet-700 dark:bg-slate-900 dark:text-violet-200"
+                          >
+                            <Undo2 className="h-3 w-3" />
+                            Undo
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               </section>
@@ -1585,6 +2283,8 @@ export default function App() {
               <MedicationList
                 medications={prescription.medications}
                 onChange={(medications) => setPrescription((prev) => ({ ...prev, medications }))}
+                autoFixes={prescription.applied_auto_fixes}
+                onUndoAutoFix={handleUndoMedAutoFix}
               />
 
               {/* Section 6 — Investigations Ordered */}
@@ -1597,23 +2297,47 @@ export default function App() {
                 </label>
 
                 {prescription.investigations_ordered.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {prescription.investigations_ordered.map((inv, index) => (
-                      <span
-                        key={`${inv}-${index}`}
-                        className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                      >
-                        <span>{inv}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveInvestigation(index)}
-                          aria-label={`Remove ${inv}`}
-                          className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded-full p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
-                    ))}
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      {prescription.investigations_ordered.map((inv, index) => {
+                        const invFix = (prescription.applied_auto_fixes ?? []).find(
+                          (f) => f.field_type === 'investigation' && f.target_index === index
+                        );
+                        return (
+                          <span
+                            key={`${inv}-${index}`}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium ${
+                              invFix
+                                ? 'border-violet-300 bg-violet-50 text-violet-900 dark:border-violet-700 dark:bg-violet-950/40 dark:text-violet-200'
+                                : 'border-slate-300 bg-slate-100 text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                            }`}
+                            title={invFix ? `Auto-fixed from "${invFix.original_text}"` : undefined}
+                          >
+                            <span>{inv}</span>
+                            {invFix && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUndoInvestigationAutoFix(index, invFix.original_text)
+                                }
+                                className="rounded bg-white px-1 text-[10px] font-bold text-violet-700 dark:bg-slate-900 dark:text-violet-300"
+                                title={`Undo auto-fix (restore "${invFix.original_text}")`}
+                              >
+                                Undo
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveInvestigation(index)}
+                              aria-label={`Remove ${inv}`}
+                              className="inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded-full p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -1651,14 +2375,19 @@ export default function App() {
                   ref={adviceTextareaRef}
                   rows={3}
                   value={prescription.advice_and_followup}
-                  onChange={(e) =>
-                    setPrescription((prev) => ({
-                      ...prev,
-                      advice_and_followup: e.target.value,
-                    }))
-                  }
-                  placeholder={'Diabetic diet\nRBS monitoring at home'}
+                  onChange={(e) => handleAdviceChange(e.target.value)}
+                  placeholder={'Diabetic diet\nRBS monitoring at home\nF/U after 7 days'}
                   className="w-full resize-none overflow-hidden rounded-lg border border-slate-300 bg-white px-3 py-2 text-base leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                />
+                <FollowUpDateBar
+                  followUp={prescription.follow_up}
+                  todayStr={syncedTodayStr}
+                  timeSource={timeSource}
+                  skipSundays={skipSundays}
+                  onSkipSundaysChange={handleSkipSundaysChange}
+                  onChange={(nextFollowUp) =>
+                    setPrescription((prev) => ({ ...prev, follow_up: nextFollowUp }))
+                  }
                 />
               </section>
 
@@ -1755,9 +2484,11 @@ export default function App() {
             key={currentUser.id}
             refreshKey={recordsRefreshKey}
             initialSelectedKey={recordsInitialKey}
+            todayStr={syncedTodayStr}
             onConsumeInitialSelectedKey={() => setRecordsInitialKey(null)}
             onCopyToNewRx={handleCopyToNewRx}
             onEditRecord={handleEditHistoricalRecord}
+            onNewVisitFromLatest={handleNewVisitFromLatest}
             onNewBlankForPatient={handleNewBlankForPatient}
             onRecordsChanged={bumpRecords}
             onNotify={showToast}
@@ -1938,9 +2669,42 @@ export default function App() {
         </div>
       </nav>
 
+      {/* OCR Spelling Memory Modal */}
+      <CorrectionsModal
+        open={correctionsModalOpen}
+        onClose={() => setCorrectionsModalOpen(false)}
+        onNotify={showToast}
+      />
+
+      {/* Print / PDF Margins & Letterhead Calibration Modal */}
+      <PrintSettingsModal
+        open={printModalOpen}
+        settings={printSettings}
+        letterheadDataUrl={letterheadDataUrl}
+        bundledTemplateAvailable={bundledTemplateAvailable}
+        usingBundledTemplate={usingBundledTemplate}
+        prescription={prescription}
+        todayStr={syncedTodayStr}
+        isSaving={isSavingPrint}
+        onClose={() => setPrintModalOpen(false)}
+        onSave={handleSavePrintSettings}
+        onSaveAndPrint={handleSaveAndPrint}
+        onPrintTestBox={handlePrintTestBox}
+        onUploadLetterhead={handleUploadLetterhead}
+        onUseBuiltInTemplate={handleUseBuiltInTemplate}
+        onRemoveLetterhead={handleRemoveLetterhead}
+        onNotifyError={(msg) => showToast('error', msg)}
+      />
+
       {/* Dedicated Print-Only Clinical Sheet */}
       <div className="hidden bg-white text-black print:block print:bg-white print:text-black">
-        <PrintView prescription={prescription} />
+        <PrintView
+          prescription={prescription}
+          printSettings={printSettings}
+          letterheadDataUrl={letterheadDataUrl}
+          testBoxMode={testBoxMode}
+          todayStr={syncedTodayStr}
+        />
       </div>
     </>
   );

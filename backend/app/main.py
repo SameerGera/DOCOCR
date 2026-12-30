@@ -8,7 +8,11 @@ import time
 from collections import defaultdict, deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import Optional
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -16,9 +20,18 @@ from fastapi.responses import JSONResponse
 from app.config import get_allowed_origins, get_registration_code
 from app.database import init_db
 from app.deps import AuthRequiredError
-from app.routers import auth, patients, prescriptions, settings
+from app.routers import auth, corrections, patients, prescriptions, settings
 from app.services.llm_router import LLMProviderError
 from app.services.preprocessor import ImageValidationError
+
+_TIME_CACHE_TTL_SECONDS = 900.0
+_google_time_cache: Optional[tuple[int, float]] = None
+
+
+def reset_time_cache() -> None:
+    """Clear the cached Google HTTP Date offset (used by unit tests)."""
+    global _google_time_cache
+    _google_time_cache = None
 
 _RATE_LIMIT_RULES: dict[str, tuple[int, float]] = {
     "/api/v1/prescriptions/extract": (20, 60.0),
@@ -112,7 +125,14 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Preprocess-Ms", "X-LLM-Ms", "X-Read-Mode", "X-Repair-Retried"],
+    expose_headers=[
+        "X-Preprocess-Ms",
+        "X-LLM-Ms",
+        "X-Read-Mode",
+        "X-Repair-Retried",
+        "X-Corrections-Applied",
+        "X-Auto-Fixes-Triggered",
+    ],
 )
 
 
@@ -154,7 +174,42 @@ async def health_check() -> dict[str, object]:
     }
 
 
+@app.get("/api/v1/time")
+async def synced_time_endpoint() -> dict[str, object]:
+    """Return Google-synced current UTC time (15-min cache) with local server fallback."""
+    global _google_time_cache
+    now_mono = time.monotonic()
+
+    if _google_time_cache is not None:
+        cached_google_ms, fetched_mono = _google_time_cache
+        elapsed_s = now_mono - fetched_mono
+        if 0 <= elapsed_s < _TIME_CACHE_TTL_SECONDS:
+            current_ms = int(cached_google_ms + elapsed_s * 1000.0)
+            utc_iso = datetime.fromtimestamp(current_ms / 1000.0, tz=timezone.utc).isoformat()
+            return {"unix_ms": current_ms, "utc_iso": utc_iso, "source": "google"}
+
+    try:
+        async with httpx.AsyncClient(timeout=2.5) as client:
+            resp = await client.head("https://www.google.com/generate_204")
+        date_header = resp.headers.get("date") or resp.headers.get("Date")
+        if date_header:
+            parsed_dt = parsedate_to_datetime(date_header)
+            if parsed_dt.tzinfo is None:
+                parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+            google_ms = int(parsed_dt.astimezone(timezone.utc).timestamp() * 1000.0)
+            _google_time_cache = (google_ms, time.monotonic())
+            utc_iso = datetime.fromtimestamp(google_ms / 1000.0, tz=timezone.utc).isoformat()
+            return {"unix_ms": google_ms, "utc_iso": utc_iso, "source": "google"}
+    except Exception:
+        pass
+
+    server_ms = int(time.time() * 1000.0)
+    utc_iso = datetime.fromtimestamp(server_ms / 1000.0, tz=timezone.utc).isoformat()
+    return {"unix_ms": server_ms, "utc_iso": utc_iso, "source": "server"}
+
+
 app.include_router(auth.router)
+app.include_router(corrections.router)
 app.include_router(settings.router)
 app.include_router(prescriptions.router)
 app.include_router(patients.router)

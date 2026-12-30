@@ -6,16 +6,20 @@ import type {
   ExtractOptions,
   ExtractResult,
   HealthResponse,
+  LearnCorrectionsRequest,
+  LearnCorrectionsResponse,
   ListModelsRequest,
   ListModelsResponse,
   LoginRequest,
   LogoutResponse,
   MaskedProviderSetting,
+  OcrCorrectionRecord,
   PatientHistoryGroup,
   PatientVisitsResponse,
   PrescriptionExtractionResponse,
   PrescriptionRecord,
   PrescriptionSummary,
+  PrintSettings,
   ProviderType,
   RegisterRequest,
   SaveApiKeyRequest,
@@ -23,6 +27,7 @@ import type {
   SettingsListResponse,
   TestApiKeyRequest,
   TestApiKeyResponse,
+  TimeSyncResponse,
   UpdateModelRequest,
   UserPublic,
 } from '../types/prescription';
@@ -318,6 +323,8 @@ export async function extractPrescription(
     llmMs: parseOptionalInt(response.headers.get('X-LLM-Ms')),
     readMode: rawReadMode === 'deep' ? 'deep' : rawReadMode === 'fast' ? 'fast' : mode,
     repairRetried: response.headers.get('X-Repair-Retried') === 'true',
+    correctionsApplied: parseOptionalInt(response.headers.get('X-Corrections-Applied')),
+    autoFixesTriggered: parseOptionalInt(response.headers.get('X-Auto-Fixes-Triggered')),
   };
 
   return {
@@ -389,4 +396,53 @@ export async function lookupPatientByPhone(
     }
     throw err;
   }
+}
+
+export function getSyncedTime(): Promise<TimeSyncResponse> {
+  return requestJson<TimeSyncResponse>('/api/v1/time');
+}
+
+export function listOcrCorrections(q?: string): Promise<OcrCorrectionRecord[]> {
+  const trimmed = (q ?? '').trim();
+  if (trimmed.length > 0) {
+    const params = new URLSearchParams({ q: trimmed });
+    return requestJson<OcrCorrectionRecord[]>(`/api/v1/corrections?${params.toString()}`);
+  }
+  return requestJson<OcrCorrectionRecord[]>('/api/v1/corrections');
+}
+
+export function learnOcrCorrections(
+  payload: LearnCorrectionsRequest
+): Promise<LearnCorrectionsResponse> {
+  return requestJson<LearnCorrectionsResponse>('/api/v1/corrections/learn', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteOcrCorrection(
+  id: number
+): Promise<{ deleted: boolean; id: number }> {
+  return requestJson<{ deleted: boolean; id: number }>(`/api/v1/corrections/${id}`, {
+    method: 'DELETE',
+  });
+}
+
+export function clearOcrCorrections(): Promise<{ cleared: number }> {
+  return requestJson<{ cleared: number }>('/api/v1/corrections', {
+    method: 'DELETE',
+  });
+}
+
+export function getPrintSettings(): Promise<PrintSettings> {
+  return requestJson<PrintSettings>('/api/v1/settings/print');
+}
+
+export function savePrintSettings(payload: PrintSettings): Promise<PrintSettings> {
+  return requestJson<PrintSettings>('/api/v1/settings/print', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
 }

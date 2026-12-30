@@ -13,9 +13,8 @@ from app.schemas import PrescriptionExtractionResponse
 from app.security import redact_secret, validate_base_url
 from app.services.prompts import (
     REPAIR_PROMPT,
-    SYSTEM_PROMPT_DEEP,
-    SYSTEM_PROMPT_FAST,
     USER_PROMPT,
+    build_system_prompt,
 )
 
 DEFAULT_MODELS: dict[str, str] = {
@@ -497,11 +496,12 @@ async def extract_prescription_with_meta(
     model: Optional[str] = None,
     base_url: Optional[str] = None,
     read_mode: str = "fast",
+    corrections: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[PrescriptionExtractionResponse, bool]:
     """Extract and validate a structured prescription, returning (result, repair_retried)."""
     mode = _normalize_read_mode(read_mode)
     resolved_model = resolve_default_model(provider, model)
-    system_prompt = SYSTEM_PROMPT_DEEP if mode == "deep" else SYSTEM_PROMPT_FAST
+    system_prompt = build_system_prompt(mode, corrections)
 
     raw_output = await _invoke_provider(
         provider=provider,
@@ -554,6 +554,7 @@ async def extract_prescription(
     model: Optional[str] = None,
     base_url: Optional[str] = None,
     read_mode: str = "fast",
+    corrections: Optional[list[dict[str, Any]]] = None,
 ) -> PrescriptionExtractionResponse:
     """Extract and validate a structured prescription with at most 1 repair retry."""
     result, _repair_retried = await extract_prescription_with_meta(
@@ -564,6 +565,7 @@ async def extract_prescription(
         model=model,
         base_url=base_url,
         read_mode=read_mode,
+        corrections=corrections,
     )
     return result
 

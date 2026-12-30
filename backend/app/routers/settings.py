@@ -7,9 +7,11 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.database import (
     delete_provider_setting,
+    get_print_settings,
     get_provider_setting,
     list_provider_settings,
     update_provider_model,
+    upsert_print_settings,
     upsert_provider_setting,
 )
 from app.deps import get_current_user
@@ -18,6 +20,7 @@ from app.schemas import (
     ListModelsResponse,
     MaskedProviderSetting,
     ModelInfo,
+    PrintSettings,
     ProviderType,
     SaveApiKeyRequest,
     SaveApiKeyResponse,
@@ -293,3 +296,20 @@ async def test_saved_or_submitted_key(
         model_name=used_model,
         message="API key verified successfully",
     )
+
+
+@router.get("/print", response_model=PrintSettings)
+async def get_print_settings_endpoint(
+    current_user: UserPublic = Depends(get_current_user),
+) -> PrintSettings:
+    """Return per-user saved print margin/pad settings (defaults to Lung Care Clinic A4 Pad)."""
+    return await get_print_settings(current_user.id)
+
+
+@router.put("/print", response_model=PrintSettings)
+async def save_print_settings_endpoint(
+    payload: PrintSettings,
+    current_user: UserPublic = Depends(get_current_user),
+) -> PrintSettings:
+    """Validate and save per-user print margin/pad settings."""
+    return await upsert_print_settings(current_user.id, payload)

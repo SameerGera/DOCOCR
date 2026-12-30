@@ -24,6 +24,7 @@ from app.schemas import (
     PrescriptionExtractionResponse,
     PrescriptionRecord,
     PrescriptionSummary,
+    PrintSettings,
 )
 from app.utils_phone import normalize_phone
 
@@ -86,6 +87,51 @@ _CREATE_USER_UPDATED_INDEX_SQL = (
 _CREATE_USER_PHONE_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_prescriptions_user_phone "
     "ON prescriptions(user_id, patient_phone)"
+)
+
+_CREATE_USER_OCR_CORRECTIONS_SQL = """
+CREATE TABLE IF NOT EXISTS user_ocr_corrections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    field_type TEXT NOT NULL,
+    wrong_text TEXT NOT NULL,
+    wrong_text_norm TEXT NOT NULL,
+    corrected_text TEXT NOT NULL,
+    times_seen INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(user_id, field_type, wrong_text_norm),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+)
+"""
+
+_CREATE_OCR_CORRECTIONS_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_ocr_corrections_user_rank "
+    "ON user_ocr_corrections(user_id, times_seen DESC, updated_at DESC)"
+)
+
+_CREATE_USER_PRINT_SETTINGS_SQL = """
+CREATE TABLE IF NOT EXISTS user_print_settings (
+    user_id INTEGER PRIMARY KEY,
+    paper_size TEXT NOT NULL DEFAULT 'A4',
+    custom_width_mm REAL NOT NULL DEFAULT 210.0,
+    custom_height_mm REAL NOT NULL DEFAULT 297.0,
+    margin_top_mm REAL NOT NULL DEFAULT 46.0,
+    margin_right_mm REAL NOT NULL DEFAULT 12.0,
+    margin_bottom_mm REAL NOT NULL DEFAULT 48.0,
+    margin_left_mm REAL NOT NULL DEFAULT 64.0,
+    font_scale REAL NOT NULL DEFAULT 0.95,
+    hide_digital_header INTEGER NOT NULL DEFAULT 1,
+    include_template_bg INTEGER NOT NULL DEFAULT 0,
+    compact_pad_layout TEXT NOT NULL DEFAULT 'auto',
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+)
+"""
+
+_ALTER_ADD_COMPACT_PAD_LAYOUT_SQL = (
+    "ALTER TABLE user_print_settings "
+    "ADD COLUMN compact_pad_layout TEXT NOT NULL DEFAULT 'auto'"
 )
 
 _init_cache_key: Optional[tuple[bool, str]] = None
@@ -226,9 +272,15 @@ async def _create_tables() -> None:
                 (_CREATE_USERS_SQL, []),
                 (_CREATE_USER_PROVIDER_SETTINGS_SQL, []),
                 (_CREATE_PRESCRIPTIONS_SQL, []),
+                (_CREATE_USER_OCR_CORRECTIONS_SQL, []),
+                (_CREATE_USER_PRINT_SETTINGS_SQL, []),
             ]
         )
-        for alter_sql in (_ALTER_ADD_PHONE_SQL, _ALTER_ADD_USER_ID_SQL):
+        for alter_sql in (
+            _ALTER_ADD_PHONE_SQL,
+            _ALTER_ADD_USER_ID_SQL,
+            _ALTER_ADD_COMPACT_PAD_LAYOUT_SQL,
+        ):
             try:
                 await _turso_pipeline([(alter_sql, [])])
             except Exception:
@@ -239,6 +291,7 @@ async def _create_tables() -> None:
                 (_CREATE_PHONE_INDEX_SQL, []),
                 (_CREATE_USER_UPDATED_INDEX_SQL, []),
                 (_CREATE_USER_PHONE_INDEX_SQL, []),
+                (_CREATE_OCR_CORRECTIONS_INDEX_SQL, []),
             ]
         )
         return
@@ -247,7 +300,13 @@ async def _create_tables() -> None:
         await conn.execute(_CREATE_USERS_SQL)
         await conn.execute(_CREATE_USER_PROVIDER_SETTINGS_SQL)
         await conn.execute(_CREATE_PRESCRIPTIONS_SQL)
-        for alter_sql in (_ALTER_ADD_PHONE_SQL, _ALTER_ADD_USER_ID_SQL):
+        await conn.execute(_CREATE_USER_OCR_CORRECTIONS_SQL)
+        await conn.execute(_CREATE_USER_PRINT_SETTINGS_SQL)
+        for alter_sql in (
+            _ALTER_ADD_PHONE_SQL,
+            _ALTER_ADD_USER_ID_SQL,
+            _ALTER_ADD_COMPACT_PAD_LAYOUT_SQL,
+        ):
             try:
                 await conn.execute(alter_sql)
             except Exception:
@@ -256,6 +315,7 @@ async def _create_tables() -> None:
         await conn.execute(_CREATE_PHONE_INDEX_SQL)
         await conn.execute(_CREATE_USER_UPDATED_INDEX_SQL)
         await conn.execute(_CREATE_USER_PHONE_INDEX_SQL)
+        await conn.execute(_CREATE_OCR_CORRECTIONS_INDEX_SQL)
         await conn.commit()
 
 
@@ -881,3 +941,242 @@ async def list_all_prescription_records(user_id: int) -> list[PrescriptionRecord
             # Skip any corrupt legacy payload instead of breaking the whole directory.
             continue
     return records
+
+
+def _row_to_correction_dict(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "field_type": str(row["field_type"]),
+        "wrong_text": str(row["wrong_text"]),
+        "wrong_text_norm": str(row["wrong_text_norm"]),
+        "corrected_text": str(row["corrected_text"]),
+        "times_seen": int(row["times_seen"]),
+        "created_at": str(row["created_at"]),
+        "updated_at": str(row["updated_at"]),
+    }
+
+
+def _normalize_correction_key(text: str) -> str:
+    return " ".join(text.strip().split()).lower()
+
+
+async def upsert_ocr_corrections(
+    user_id: int,
+    items: list[dict[str, str]],
+) -> list[dict[str, Any]]:
+    """Upsert one or more per-user OCR corrections, incrementing times_seen on conflict."""
+    if not items:
+        return []
+    await ensure_db_initialized()
+    uid = int(user_id)
+    now = _utc_now()
+
+    upsert_sql = """
+        INSERT INTO user_ocr_corrections (
+            user_id, field_type, wrong_text, wrong_text_norm, corrected_text,
+            times_seen, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+        ON CONFLICT(user_id, field_type, wrong_text_norm) DO UPDATE SET
+            corrected_text = excluded.corrected_text,
+            wrong_text = excluded.wrong_text,
+            times_seen = user_ocr_corrections.times_seen + 1,
+            updated_at = excluded.updated_at
+    """
+    select_sql = """
+        SELECT id, field_type, wrong_text, wrong_text_norm, corrected_text,
+               times_seen, created_at, updated_at
+        FROM user_ocr_corrections
+        WHERE user_id = ? AND field_type = ? AND wrong_text_norm = ?
+    """
+
+    normalized_items: list[tuple[str, str, str, str]] = []
+    for item in items:
+        field_type = str(item["field_type"]).strip().lower()
+        wrong_text = " ".join(str(item["wrong_text"]).strip().split())
+        corrected_text = " ".join(str(item["corrected_text"]).strip().split())
+        wrong_norm = _normalize_correction_key(wrong_text)
+        normalized_items.append((field_type, wrong_text, wrong_norm, corrected_text))
+
+    if is_turso_enabled():
+        statements: list[tuple[str, list[Any]]] = []
+        for field_type, wrong_text, wrong_norm, corrected_text in normalized_items:
+            statements.append(
+                (
+                    upsert_sql,
+                    [uid, field_type, wrong_text, wrong_norm, corrected_text, now, now],
+                )
+            )
+        for field_type, _wrong_text, wrong_norm, _corrected_text in normalized_items:
+            statements.append((select_sql, [uid, field_type, wrong_norm]))
+        results = await _turso_pipeline(statements)
+        select_results = results[len(normalized_items) :]
+        out: list[dict[str, Any]] = []
+        for res in select_results:
+            rows = res["rows"]
+            if rows:
+                out.append(_row_to_correction_dict(rows[0]))
+        return out
+
+    out = []
+    async with _open_db() as conn:
+        for field_type, wrong_text, wrong_norm, corrected_text in normalized_items:
+            await conn.execute(
+                upsert_sql,
+                (uid, field_type, wrong_text, wrong_norm, corrected_text, now, now),
+            )
+        await conn.commit()
+        for field_type, _wrong_text, wrong_norm, _corrected_text in normalized_items:
+            cursor = await conn.execute(select_sql, (uid, field_type, wrong_norm))
+            row = await cursor.fetchone()
+            if row is not None:
+                out.append(_row_to_correction_dict(row))
+    return out
+
+
+async def list_ocr_corrections(
+    user_id: int,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """List learned OCR corrections for user_id ordered by frequency and recency."""
+    await ensure_db_initialized()
+    uid = int(user_id)
+    capped_limit = max(1, min(int(limit), 500))
+    sql = """
+        SELECT id, field_type, wrong_text, wrong_text_norm, corrected_text,
+               times_seen, created_at, updated_at
+        FROM user_ocr_corrections
+        WHERE user_id = ?
+        ORDER BY times_seen DESC, updated_at DESC, id DESC
+        LIMIT ?
+    """
+    if is_turso_enabled():
+        results = await _turso_pipeline([(sql, [uid, capped_limit])])
+        return [_row_to_correction_dict(row) for row in results[0]["rows"]]
+
+    async with _open_db() as conn:
+        cursor = await conn.execute(sql, (uid, capped_limit))
+        rows = await cursor.fetchall()
+    return [_row_to_correction_dict(row) for row in rows]
+
+
+async def delete_ocr_correction(user_id: int, correction_id: int) -> bool:
+    """Delete a single OCR correction owned by user_id."""
+    await ensure_db_initialized()
+    uid = int(user_id)
+    cid = int(correction_id)
+    sql = "DELETE FROM user_ocr_corrections WHERE id = ? AND user_id = ?"
+    if is_turso_enabled():
+        results = await _turso_pipeline([(sql, [cid, uid])])
+        return results[0]["affected_row_count"] > 0
+
+    async with _open_db() as conn:
+        cursor = await conn.execute(sql, (cid, uid))
+        await conn.commit()
+        return cursor.rowcount > 0
+
+
+async def clear_ocr_corrections(user_id: int) -> int:
+    """Delete all learned OCR corrections belonging to user_id."""
+    await ensure_db_initialized()
+    uid = int(user_id)
+    sql = "DELETE FROM user_ocr_corrections WHERE user_id = ?"
+    if is_turso_enabled():
+        results = await _turso_pipeline([(sql, [uid])])
+        return int(results[0]["affected_row_count"])
+
+    async with _open_db() as conn:
+        cursor = await conn.execute(sql, (uid,))
+        await conn.commit()
+        return int(cursor.rowcount)
+
+
+def _row_to_print_settings(row: Mapping[str, Any]) -> PrintSettings:
+    raw_layout = row["compact_pad_layout"] if "compact_pad_layout" in row.keys() else "auto"
+    layout_val = raw_layout if raw_layout in ("auto", "compact", "wide") else "auto"
+    return PrintSettings(
+        paper_size=row["paper_size"],
+        custom_width_mm=float(row["custom_width_mm"]),
+        custom_height_mm=float(row["custom_height_mm"]),
+        margin_top_mm=float(row["margin_top_mm"]),
+        margin_right_mm=float(row["margin_right_mm"]),
+        margin_bottom_mm=float(row["margin_bottom_mm"]),
+        margin_left_mm=float(row["margin_left_mm"]),
+        font_scale=float(row["font_scale"]),
+        hide_digital_header=bool(row["hide_digital_header"]),
+        include_template_bg=bool(row["include_template_bg"]),
+        compact_pad_layout=layout_val,
+    )
+
+
+async def get_print_settings(user_id: int) -> PrintSettings:
+    """Return saved PrintSettings for user_id or Lung Care Clinic A4 Pad defaults."""
+    await ensure_db_initialized()
+    uid = int(user_id)
+    sql = """
+        SELECT paper_size, custom_width_mm, custom_height_mm,
+               margin_top_mm, margin_right_mm, margin_bottom_mm, margin_left_mm,
+               font_scale, hide_digital_header, include_template_bg, compact_pad_layout
+        FROM user_print_settings
+        WHERE user_id = ?
+    """
+    if is_turso_enabled():
+        results = await _turso_pipeline([(sql, [uid])])
+        rows = results[0]["rows"]
+        return _row_to_print_settings(rows[0]) if rows else PrintSettings()
+
+    async with _open_db() as conn:
+        cursor = await conn.execute(sql, (uid,))
+        row = await cursor.fetchone()
+    return _row_to_print_settings(row) if row is not None else PrintSettings()
+
+
+async def upsert_print_settings(user_id: int, settings: PrintSettings) -> PrintSettings:
+    """Persist per-user PrintSettings in user_print_settings."""
+    await ensure_db_initialized()
+    uid = int(user_id)
+    now = _utc_now()
+    sql = """
+        INSERT INTO user_print_settings (
+            user_id, paper_size, custom_width_mm, custom_height_mm,
+            margin_top_mm, margin_right_mm, margin_bottom_mm, margin_left_mm,
+            font_scale, hide_digital_header, include_template_bg, compact_pad_layout,
+            updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+            paper_size = excluded.paper_size,
+            custom_width_mm = excluded.custom_width_mm,
+            custom_height_mm = excluded.custom_height_mm,
+            margin_top_mm = excluded.margin_top_mm,
+            margin_right_mm = excluded.margin_right_mm,
+            margin_bottom_mm = excluded.margin_bottom_mm,
+            margin_left_mm = excluded.margin_left_mm,
+            font_scale = excluded.font_scale,
+            hide_digital_header = excluded.hide_digital_header,
+            include_template_bg = excluded.include_template_bg,
+            compact_pad_layout = excluded.compact_pad_layout,
+            updated_at = excluded.updated_at
+    """
+    params = [
+        uid,
+        settings.paper_size,
+        float(settings.custom_width_mm),
+        float(settings.custom_height_mm),
+        float(settings.margin_top_mm),
+        float(settings.margin_right_mm),
+        float(settings.margin_bottom_mm),
+        float(settings.margin_left_mm),
+        float(settings.font_scale),
+        1 if settings.hide_digital_header else 0,
+        1 if settings.include_template_bg else 0,
+        settings.compact_pad_layout,
+        now,
+    ]
+    if is_turso_enabled():
+        await _turso_pipeline([(sql, params)])
+    else:
+        async with _open_db() as conn:
+            await conn.execute(sql, tuple(params))
+            await conn.commit()
+    return settings

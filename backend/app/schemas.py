@@ -4,9 +4,18 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, BeforeValidator, Field
+from pydantic import BaseModel, BeforeValidator, Field, model_validator
 
 ProviderType = Literal["gemini", "openai", "anthropic", "openrouter"]
+CorrectionFieldType = Literal["medication", "diagnosis", "investigation", "general"]
+PaperSizeType = Literal["A4", "A5", "Letter", "Custom"]
+CompactPadLayoutType = Literal["auto", "compact", "wide"]
+
+_PAPER_DIMENSIONS_MM: dict[str, tuple[float, float]] = {
+    "A4": (210.0, 297.0),
+    "A5": (148.0, 210.0),
+    "Letter": (215.9, 279.4),
+}
 
 
 def _normalize_confidence(value: Any) -> str:
@@ -97,6 +106,23 @@ class MedicationItem(BaseModel):
     uncertainty_note: Optional[str] = None
 
 
+class AppliedAutoFix(BaseModel):
+    field_type: CorrectionFieldType
+    target_index: Optional[int] = None
+    original_text: str
+    corrected_text: str
+    match_kind: Literal["exact", "fuzzy"] = "exact"
+
+
+class FollowUpInfo(BaseModel):
+    interval_days: Optional[int] = Field(default=None, ge=1, le=365)
+    interval_label: Annotated[Optional[str], BeforeValidator(_blank_to_none)] = None
+    follow_up_date: Annotated[Optional[str], BeforeValidator(_blank_to_none)] = None
+    notes: Annotated[Optional[str], BeforeValidator(_blank_to_none)] = None
+    source: Literal["extracted", "manual", "none"] = "none"
+    sunday_adjusted: Annotated[bool, BeforeValidator(_none_to_false)] = False
+
+
 class PrescriptionExtractionResponse(BaseModel):
     raw_transcription: Annotated[str, BeforeValidator(_none_to_empty_str)] = ""
     overall_confidence: ConfidenceLevel = "high"
@@ -121,9 +147,15 @@ class PrescriptionExtractionResponse(BaseModel):
         default="",
         max_length=10_000,
     )
+    follow_up: Annotated[FollowUpInfo, BeforeValidator(_none_to_empty_dict)] = Field(
+        default_factory=FollowUpInfo
+    )
     unclear_or_missed_notes: Annotated[list[str], BeforeValidator(_none_to_empty_list)] = Field(
         default_factory=list
     )
+    applied_auto_fixes: Annotated[
+        list[AppliedAutoFix], BeforeValidator(_none_to_empty_list)
+    ] = Field(default_factory=list)
 
 
 class PrescriptionRecord(PrescriptionExtractionResponse):
@@ -253,3 +285,61 @@ class UserPublic(BaseModel):
     username: str
     display_name: Optional[str] = None
     created_at: str
+
+
+class OcrCorrectionInput(BaseModel):
+    field_type: CorrectionFieldType = "medication"
+    wrong_text: str = Field(..., min_length=2, max_length=120)
+    corrected_text: str = Field(..., min_length=2, max_length=120)
+
+
+class LearnCorrectionsRequest(BaseModel):
+    corrections: list[OcrCorrectionInput] = Field(default_factory=list, max_length=50)
+
+
+class OcrCorrectionRecord(BaseModel):
+    id: int
+    field_type: CorrectionFieldType
+    wrong_text: str
+    corrected_text: str
+    times_seen: int
+    created_at: str
+    updated_at: str
+
+
+class LearnCorrectionsResponse(BaseModel):
+    learned_count: int
+    corrections: list[OcrCorrectionRecord]
+
+
+class PrintSettings(BaseModel):
+    paper_size: PaperSizeType = "A4"
+    custom_width_mm: float = Field(default=210.0, ge=80.0, le=500.0)
+    custom_height_mm: float = Field(default=297.0, ge=100.0, le=600.0)
+    margin_top_mm: float = Field(default=46.0, ge=0.0, le=180.0)
+    margin_right_mm: float = Field(default=12.0, ge=0.0, le=180.0)
+    margin_bottom_mm: float = Field(default=48.0, ge=0.0, le=180.0)
+    margin_left_mm: float = Field(default=64.0, ge=0.0, le=180.0)
+    font_scale: float = Field(default=0.95, ge=0.75, le=1.30)
+    hide_digital_header: bool = True
+    include_template_bg: bool = False
+    compact_pad_layout: CompactPadLayoutType = "auto"
+
+    @model_validator(mode="after")
+    def validate_printable_area(self) -> PrintSettings:
+        if self.paper_size in _PAPER_DIMENSIONS_MM:
+            width_mm, height_mm = _PAPER_DIMENSIONS_MM[self.paper_size]
+        else:
+            width_mm, height_mm = self.custom_width_mm, self.custom_height_mm
+
+        printable_w = width_mm - self.margin_left_mm - self.margin_right_mm
+        printable_h = height_mm - self.margin_top_mm - self.margin_bottom_mm
+        if printable_w < 40.0:
+            raise ValueError(
+                f"Printable width ({printable_w:.1f} mm) is too narrow; reduce left/right margins (minimum 40 mm)."
+            )
+        if printable_h < 50.0:
+            raise ValueError(
+                f"Printable height ({printable_h:.1f} mm) is too short; reduce top/bottom margins (minimum 50 mm)."
+            )
+        return self

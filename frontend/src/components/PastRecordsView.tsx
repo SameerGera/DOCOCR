@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, deletePrescription, getPatientVisits, listPatients } from '../api/client';
+import { formatFollowUpPreview } from '../utils/followUp';
 import type {
   ConfidenceLevel,
   PatientHistoryGroup,
@@ -39,9 +40,11 @@ type SortMode = 'recent' | 'alpha';
 interface PastRecordsViewProps {
   refreshKey: number;
   initialSelectedKey?: string | null;
+  todayStr?: string;
   onConsumeInitialSelectedKey?: () => void;
   onCopyToNewRx: (visit: PrescriptionRecord, mode: 'all' | 'meds_and_dx') => void;
   onEditRecord: (visit: PrescriptionRecord) => void;
+  onNewVisitFromLatest: (latestVisit: PrescriptionRecord) => void;
   onNewBlankForPatient: (phone: string | null, patientName: string, ageSex: string | null) => void;
   onRecordsChanged: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', message: string) => void;
@@ -75,9 +78,11 @@ function scrollWindowInstant(top: number): void {
 export default function PastRecordsView({
   refreshKey,
   initialSelectedKey,
+  todayStr = '',
   onConsumeInitialSelectedKey,
   onCopyToNewRx,
   onEditRecord,
+  onNewVisitFromLatest,
   onNewBlankForPatient,
   onRecordsChanged,
   onNotify,
@@ -652,17 +657,21 @@ export default function PastRecordsView({
           {patientDetail ? (
             <button
               type="button"
-              onClick={() =>
-                onNewBlankForPatient(
-                  patientDetail.phone ?? null,
-                  patientDetail.patient_key === '__unnamed__' ? '' : patientDetail.patient_name,
-                  patientDetail.age_sex
-                )
-              }
-              className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl bg-slate-900 px-3 text-xs font-bold text-white active:opacity-80 dark:bg-slate-100 dark:text-slate-900"
+              onClick={() => {
+                if (patientDetail.visits.length > 0) {
+                  onNewVisitFromLatest(patientDetail.visits[0]);
+                } else {
+                  onNewBlankForPatient(
+                    patientDetail.phone ?? null,
+                    patientDetail.patient_key === '__unnamed__' ? '' : patientDetail.patient_name,
+                    patientDetail.age_sex
+                  );
+                }
+              }}
+              className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl bg-[#1e823b] px-3 text-xs font-bold text-white active:opacity-80"
             >
               <FilePlus2 className="h-3.5 w-3.5" />
-              <span>New Rx</span>
+              <span>+ New Visit</span>
             </button>
           ) : (
             <span className="w-[44px] shrink-0" aria-hidden="true" />
@@ -717,20 +726,41 @@ export default function PastRecordsView({
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={() =>
-                  onNewBlankForPatient(
-                    patientDetail.phone ?? null,
-                    patientDetail.patient_key === '__unnamed__' ? '' : patientDetail.patient_name,
-                    patientDetail.age_sex
-                  )
-                }
-                className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-slate-800 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
-              >
-                <FilePlus2 className="h-4 w-4" />
-                <span>+ New Blank Rx</span>
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (patientDetail.visits.length > 0) {
+                      onNewVisitFromLatest(patientDetail.visits[0]);
+                    } else {
+                      onNewBlankForPatient(
+                        patientDetail.phone ?? null,
+                        patientDetail.patient_key === '__unnamed__' ? '' : patientDetail.patient_name,
+                        patientDetail.age_sex
+                      );
+                    }
+                  }}
+                  title="Copy most recent visit (including diagnosis & Rx) into a new visit dated today"
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-[#1e823b] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#17692f]"
+                >
+                  <FilePlus2 className="h-4 w-4" />
+                  <span>+ New Visit</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onNewBlankForPatient(
+                      patientDetail.phone ?? null,
+                      patientDetail.patient_key === '__unnamed__' ? '' : patientDetail.patient_name,
+                      patientDetail.age_sex
+                    )
+                  }
+                  className="inline-flex min-h-[40px] shrink-0 items-center rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  Blank
+                </button>
+              </div>
             </div>
 
             {/* Chronological Visit Timeline */}
@@ -768,6 +798,12 @@ export default function PastRecordsView({
                           <span className="text-[11px] text-slate-400 dark:text-slate-500">
                             #{visit.id}
                           </span>
+                          {visit.follow_up?.follow_up_date && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300">
+                              Follow-Up:{' '}
+                              {formatFollowUpPreview(visit.follow_up.follow_up_date, todayStr).formatted}
+                            </span>
+                          )}
                         </div>
                         {doctorLabel && (
                           <p className="mt-0.5 truncate text-xs text-slate-600 dark:text-slate-400">
