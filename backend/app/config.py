@@ -9,9 +9,34 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def is_vercel() -> bool:
+    """Return True when running inside a Vercel serverless environment."""
+    return bool(os.getenv("VERCEL"))
+
+
+def get_turso_url() -> str:
+    """Return Turso libSQL/HTTP database URL from environment."""
+    return os.getenv("TURSO_DATABASE_URL", "").strip()
+
+
+def get_turso_auth_token() -> str:
+    """Return Turso authentication token from environment."""
+    return os.getenv("TURSO_AUTH_TOKEN", "").strip()
+
+
+def is_turso_enabled() -> bool:
+    """Return True when both Turso URL and auth token are configured."""
+    return bool(get_turso_url() and get_turso_auth_token())
+
+
 def get_db_path() -> str:
-    """Return SQLite database path from DB_PATH or default."""
-    return os.getenv("DB_PATH", "./prescriptions.db").strip() or "./prescriptions.db"
+    """Return SQLite database path from DB_PATH or serverless-safe default."""
+    env_path = os.getenv("DB_PATH", "").strip()
+    if env_path:
+        return env_path
+    if is_vercel() and not is_turso_enabled():
+        return "/tmp/prescriptions.db"
+    return "./prescriptions.db"
 
 
 def get_fernet_key_env() -> str:
@@ -20,8 +45,13 @@ def get_fernet_key_env() -> str:
 
 
 def get_fernet_key_file() -> str:
-    """Return local Fernet key file path from FERNET_KEY_FILE or default."""
-    return os.getenv("FERNET_KEY_FILE", "./.fernet.key").strip() or "./.fernet.key"
+    """Return local Fernet key file path from FERNET_KEY_FILE or serverless-safe default."""
+    env_path = os.getenv("FERNET_KEY_FILE", "").strip()
+    if env_path:
+        return env_path
+    if is_vercel():
+        return "/tmp/.fernet.key"
+    return "./.fernet.key"
 
 
 def get_allowed_origins() -> list[str]:

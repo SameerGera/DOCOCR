@@ -38,6 +38,7 @@ import HistoryDrawer from './components/HistoryDrawer';
 import MedicationList from './components/MedicationList';
 import PrintView from './components/PrintView';
 import ScanViewer from './components/ScanViewer';
+import { compressPrescriptionImage } from './utils/imageCompress';
 import {
   createEmptyPrescription,
   type MaskedProviderSetting,
@@ -289,12 +290,10 @@ export default function App() {
       setScanStage(1);
       setActiveRecordId(null);
 
-      const stageTimer = window.setTimeout(() => {
-        setScanStage(2);
-      }, 900);
-
       try {
-        const extracted = await extractPrescription(file, {
+        const compressedFile = await compressPrescriptionImage(file);
+        setScanStage(2);
+        const extracted = await extractPrescription(compressedFile, {
           provider,
           model_name: modelName.trim() || undefined,
           base_url: provider === 'openrouter' ? baseUrl.trim() || OPENROUTER_DEFAULT_BASE_URL : undefined,
@@ -314,7 +313,6 @@ export default function App() {
       } catch (err) {
         showToast('error', formatApiErrorMessage(err));
       } finally {
-        window.clearTimeout(stageTimer);
         setIsScanning(false);
       }
     },

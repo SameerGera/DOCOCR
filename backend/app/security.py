@@ -3,12 +3,23 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 from typing import Optional
 
 from cryptography.fernet import Fernet
 
 from app.config import get_fernet_key_env, get_fernet_key_file
+
+
+def _write_key_file(path: Path, key: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(key)
+    if os.name == "posix":
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
 
 
 def get_fernet() -> Fernet:
@@ -21,15 +32,16 @@ def get_fernet() -> Fernet:
     if key_path.exists():
         return Fernet(key_path.read_bytes().strip())
 
+    fallback_path = Path(tempfile.gettempdir()) / ".fernet.key"
     key = Fernet.generate_key()
-    key_path.parent.mkdir(parents=True, exist_ok=True)
-    key_path.write_bytes(key)
-    if os.name == "posix":
-        try:
-            os.chmod(key_path, 0o600)
-        except OSError:
-            pass
-    return Fernet(key)
+    try:
+        _write_key_file(key_path, key)
+        return Fernet(key)
+    except (OSError, PermissionError):
+        if fallback_path.exists():
+            return Fernet(fallback_path.read_bytes().strip())
+        _write_key_file(fallback_path, key)
+        return Fernet(key)
 
 
 def encrypt_key(raw_key: str) -> str:
