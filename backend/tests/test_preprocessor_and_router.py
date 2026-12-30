@@ -117,8 +117,8 @@ def test_preprocessor_resizes_3000x2000_rgb_preserving_aspect_and_mode() -> None
     assert len(b64_str) > 0
     with Image.open(BytesIO(out_bytes)) as img:
         assert img.mode == "RGB"
-        assert max(img.size) == 1600
-        assert img.size == (1600, 1067)
+        assert max(img.size) == 1280
+        assert img.size == (1280, 853)
 
 
 def test_preprocessor_rejects_oversized_payload_413() -> None:
@@ -471,21 +471,17 @@ async def test_gemini_fast_mode_thinking_config_and_no_raw_transcription_prompt(
         mime_type="image/jpeg",
         provider="gemini",
         api_key="AIzaSyFastTestKey",
+        model="gemini-2.5-flash",
+        read_mode="deep",
+    )
+    await extract_prescription(
+        image_b64="ZmFrZQ==",
+        mime_type="image/jpeg",
+        provider="gemini",
+        api_key="AIzaSyFastTestKey",
         model="gemini-3.8-flash",
         read_mode="fast",
     )
-
-    cfg_25 = captured_bodies[0]["generationConfig"]
-    assert cfg_25["thinkingConfig"] == {"thinkingBudget": 512}
-    assert cfg_25["maxOutputTokens"] == 8192
-    assert "responseJsonSchema" in cfg_25
-    sys_text = captured_bodies[0]["systemInstruction"]["parts"][0]["text"]
-    assert "raw_transcription" in sys_text
-
-    cfg_38 = captured_bodies[1]["generationConfig"]
-    assert cfg_38["thinkingConfig"] == {"thinkingLevel": "low"}
-    assert "responseJsonSchema" in cfg_38
-
     await extract_prescription(
         image_b64="ZmFrZQ==",
         mime_type="image/jpeg",
@@ -494,7 +490,35 @@ async def test_gemini_fast_mode_thinking_config_and_no_raw_transcription_prompt(
         model="gemini-3.8-flash",
         read_mode="deep",
     )
-    assert captured_bodies[2]["generationConfig"]["maxOutputTokens"] == 16384
+
+    cfg_25_fast = captured_bodies[0]["generationConfig"]
+    assert cfg_25_fast["thinkingConfig"] == {"thinkingBudget": 0}
+    assert cfg_25_fast["maxOutputTokens"] == 4096
+    assert cfg_25_fast["responseMimeType"] == "application/json"
+    assert "responseJsonSchema" not in cfg_25_fast
+    sys_fast = captured_bodies[0]["systemInstruction"]["parts"][0]["text"]
+    assert "OMIT `raw_transcription`" in sys_fast
+    assert "UHID" in sys_fast
+    assert "DD/MM/YYYY" in sys_fast
+    assert "1-0-0" in sys_fast
+    assert "follow_up" in sys_fast
+
+    cfg_25_deep = captured_bodies[1]["generationConfig"]
+    assert cfg_25_deep["thinkingConfig"] == {"thinkingBudget": 1024}
+    assert cfg_25_deep["maxOutputTokens"] == 8192
+    assert "responseJsonSchema" not in cfg_25_deep
+
+    cfg_38_fast = captured_bodies[2]["generationConfig"]
+    assert cfg_38_fast["thinkingConfig"] == {"thinkingLevel": "minimal"}
+    assert cfg_38_fast["maxOutputTokens"] == 4096
+    assert "responseJsonSchema" not in cfg_38_fast
+
+    cfg_38_deep = captured_bodies[3]["generationConfig"]
+    assert cfg_38_deep["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert cfg_38_deep["maxOutputTokens"] == 8192
+    assert "responseJsonSchema" not in cfg_38_deep
+    sys_deep = captured_bodies[3]["systemInstruction"]["parts"][0]["text"]
+    assert "write `raw_transcription` FIRST" in sys_deep
 
 
 @pytest.mark.asyncio
@@ -536,8 +560,8 @@ async def test_gemini_thinking_level_fallback_minimal_to_low_to_none(
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
-        attempts.append(body.get("generationConfig", {}))
-        if len(attempts) == 1:
+        attempts.append(dict(body.get("generationConfig", {})))
+        if len(attempts) <= 2:
             return httpx.Response(
                 400,
                 json={"error": {"message": "thinkingConfig is not supported for this model"}},
@@ -557,8 +581,9 @@ async def test_gemini_thinking_level_fallback_minimal_to_low_to_none(
         read_mode="fast",
     )
     assert result.medications[0].name == "Crocin"
-    assert attempts[0]["thinkingConfig"] == {"thinkingLevel": "low"}
-    assert "thinkingConfig" not in attempts[1]
+    assert attempts[0]["thinkingConfig"] == {"thinkingLevel": "minimal"}
+    assert attempts[1]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert "thinkingConfig" not in attempts[2]
 
 
 @pytest.mark.asyncio
@@ -761,7 +786,7 @@ async def test_gemini_retries_without_response_json_schema_on_400(
         if len(attempts) == 1:
             return httpx.Response(
                 400,
-                json={"error": {"message": "Unknown name 'responseJsonSchema'"}},
+                json={"error": {"message": "thinkingConfig is not supported"}},
             )
         return httpx.Response(
             200,
@@ -778,10 +803,12 @@ async def test_gemini_retries_without_response_json_schema_on_400(
         read_mode="fast",
     )
     assert result.medications[0].name == "Dolo"
-    assert "responseJsonSchema" in attempts[0]
-    assert "responseJsonSchema" not in attempts[1]
+    assert "responseJsonSchema" not in attempts[0]
+    assert attempts[0]["responseMimeType"] == "application/json"
+    assert "thinkingConfig" in attempts[0]
+    assert "thinkingConfig" not in attempts[1]
 
-    # Warm-worker cache skips responseJsonSchema on Attempt 1 for the same model.
+    # Warm-worker cache skips rejected thinkingConfig on Attempt 1 for the same model.
     second_result = await extract_prescription(
         image_b64="ZmFrZQ==",
         mime_type="image/jpeg",
@@ -792,7 +819,7 @@ async def test_gemini_retries_without_response_json_schema_on_400(
     )
     assert second_result.medications[0].name == "Dolo"
     assert len(attempts) == 3
-    assert "responseJsonSchema" not in attempts[2]
+    assert "thinkingConfig" not in attempts[2]
 
 
 def test_preprocessor_enhances_rgb_jpeg_even_in_fast_mode() -> None:
@@ -803,7 +830,7 @@ def test_preprocessor_enhances_rgb_jpeg_even_in_fast_mode() -> None:
     img.save(buf, format="JPEG", quality=80)
     raw = buf.getvalue()
 
-    out_bytes, mime_type, _b64 = preprocess_image(raw, "image/jpeg", max_dimension=1600, read_mode="fast")
+    out_bytes, mime_type, _b64 = preprocess_image(raw, "image/jpeg", max_dimension=1280, read_mode="fast")
     assert mime_type == "image/jpeg"
     # Verify Fast mode did NOT blindly return the exact un-enhanced input bytes
     assert out_bytes != raw

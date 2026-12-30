@@ -129,8 +129,8 @@ export async function compressPrescriptionImage(
     );
   }
 
-  const maxDimension = readMode === 'deep' ? 2048 : 1600;
-  const initialQuality = readMode === 'deep' ? 0.88 : 0.84;
+  const maxDimension = readMode === 'deep' ? 2048 : 1280;
+  const initialQuality = readMode === 'deep' ? 0.88 : 0.82;
 
   const decoded = await decodeImage(file);
   try {

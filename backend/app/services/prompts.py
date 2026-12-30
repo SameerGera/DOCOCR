@@ -50,7 +50,18 @@ _SHARED_CLINICAL_RULES = """Follow these strict rules:
 - OMIT "confidence" when it is "high" (only emit "medium" or "low").
 - Return ONLY a single raw JSON object (no markdown fences, no commentary, no extra prose)."""
 
-_BASE_SCHEMA_HINT = """Schema keys (write `raw_transcription` FIRST, then map all other keys; omit null/empty optional keys):
+_FAST_SCHEMA_HINT = """Schema keys (OMIT `raw_transcription`; omit null/empty optional keys):
+- overall_confidence: "high" | "medium" | "low" (omit if "high")
+- doctor_info: {doctor_name, clinic_name, registration_no}
+- patient: {phone, name, age_sex, date (YYYY-MM-DD)}
+- clinical: {vitals_and_complaints, diagnosis}
+- medications: [{form, name, generic_composition, strength, dosage_pattern, frequency, timing, duration, instructions, confidence, needs_review, uncertainty_note}]
+- investigations_ordered: [string]
+- advice_and_followup: string
+- follow_up: {interval_days (int | null), interval_label, follow_up_date (YYYY-MM-DD | null), notes}
+- unclear_or_missed_notes: [string]"""
+
+_DEEP_SCHEMA_HINT = """Schema keys (write `raw_transcription` FIRST, then map all other keys; omit null/empty optional keys):
 - raw_transcription: string (concise line-by-line transcription, 1 short line per handwritten line, no commentary)
 - overall_confidence: "high" | "medium" | "low" (omit if "high")
 - doctor_info: {doctor_name, clinic_name, registration_no}
@@ -66,11 +77,10 @@ SYSTEM_PROMPT_FAST = (
     "You are a senior clinical pharmacist and medical transcription specialist trained on messy "
     "Indian and international outpatient (OPD) handwritten prescriptions.\n\n"
     + _SHARED_CLINICAL_RULES
-    + "\n\n8. FAST LINE-FIRST EXTRACTION MODE:\n"
-    "- Start with a concise, verbatim `raw_transcription` (strictly 1 short line per handwritten line, "
-    "no prose commentary) so you do not skip patient names, complaints, shared durations, or medicines, "
-    "then immediately populate the compact JSON schema below.\n\n"
-    + _BASE_SCHEMA_HINT
+    + "\n\n8. FAST DIRECT COMPACT EXTRACTION MODE:\n"
+    "- OMIT `raw_transcription` completely (do not waste output tokens transcribing the page twice).\n"
+    "- Output ONLY the structured JSON fields below, omitting null/empty optional fields.\n\n"
+    + _FAST_SCHEMA_HINT
 )
 
 SYSTEM_PROMPT_DEEP = (
@@ -82,17 +92,30 @@ SYSTEM_PROMPT_DEEP = (
     "stamps, and every handwritten line into `raw_transcription`.\n"
     "- Step 2: Using full-page clinical context and shared duration brackets, map every detail into "
     "the compact JSON schema below.\n\n"
-    + _BASE_SCHEMA_HINT
+    + _DEEP_SCHEMA_HINT
 )
 
 # Backwards-compatible default alias
 SYSTEM_PROMPT = SYSTEM_PROMPT_FAST
 
-USER_PROMPT = (
+USER_PROMPT_FAST = (
+    "Extract every prescription field (patient name vs doctor stamp, YYYY-MM-DD date, "
+    "shared durations, dosage patterns, explicit follow-up) into compact JSON per system rules. "
+    "Omit `raw_transcription` and all null/empty keys."
+)
+
+USER_PROMPT_DEEP = (
     "Transcribe each handwritten line concisely into `raw_transcription` first, then extract "
     "every prescription field (patient name vs doctor stamp, YYYY-MM-DD date, shared durations, "
     "dosage patterns, explicit follow-up) into compact JSON per system rules. Omit null/empty keys."
 )
+
+USER_PROMPT = USER_PROMPT_FAST
+
+
+def build_user_prompt(read_mode: str = "fast") -> str:
+    """Return fast or deep user prompt matching the selected extraction mode."""
+    return USER_PROMPT_DEEP if (read_mode or "").strip().lower() == "deep" else USER_PROMPT_FAST
 
 REPAIR_PROMPT = """Your previous output failed JSON or schema validation.
 Return ONLY a valid compact JSON object with no markdown fences and no commentary. Omit null/empty keys.

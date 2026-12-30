@@ -67,7 +67,7 @@ async def extract_prescription_endpoint(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     norm_mode = "deep" if (read_mode or "").strip().lower() == "deep" else "fast"
-    max_dim = 2048 if norm_mode == "deep" else 1600
+    max_dim = 2048 if norm_mode == "deep" else 1280
 
     raw_bytes = await file.read(MAX_FILE_BYTES + 1)
     logger.info(

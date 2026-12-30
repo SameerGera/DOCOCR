@@ -20,6 +20,7 @@ from app.services.prompts import (
     REPAIR_PROMPT,
     USER_PROMPT,
     build_system_prompt,
+    build_user_prompt,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,7 +33,8 @@ _503_RETRY_BACKOFFS: tuple[tuple[float, float, float], ...] = (
     (1.2, 0.1, 0.4),
     (2.5, 0.1, 0.5),
 )
-_503_RETRY_BUDGET_SECONDS = 65.0
+_503_RETRY_BUDGET_FAST_SECONDS = 35.0
+_503_RETRY_BUDGET_DEEP_SECONDS = 75.0
 
 _UNSUPPORTED_GEMINI_SCHEMA_KEYS = frozenset(
     {
@@ -396,26 +398,24 @@ def _build_gemini_generation_config(
     lower = model.lower()
     flags = _MODEL_FEATURE_FLAGS.get(lower, set())
     config: dict[str, Any] = {
-        "maxOutputTokens": 8192 if read_mode == "fast" else 16384,
+        "maxOutputTokens": 4096 if read_mode == "fast" else 8192,
     }
     if json_mode:
+        # Intentionally omit responseJsonSchema/responseSchema to avoid Gemini
+        # constrained-decoding waiting_headers stalls; rely on prompt + Pydantic.
         config["responseMimeType"] = "application/json"
-        if "no_response_json_schema" not in flags:
-            config["responseJsonSchema"] = _sanitize_gemini_schema(
-                _GEMINI_PRESCRIPTION_JSON_SCHEMA
-            )
 
     if "no_thinking_config" not in flags:
-        if read_mode == "fast":
-            if "gemini-3" in lower:
-                config["thinkingConfig"] = {"thinkingLevel": "low"}
-            elif "2.5-flash" in lower or "flash-latest" in lower:
-                config["thinkingConfig"] = {"thinkingBudget": 512}
-            elif "2.5-pro" in lower:
-                config["thinkingConfig"] = {"thinkingBudget": 256}
-        else:
-            if "gemini-3" in lower:
-                config["thinkingConfig"] = {"thinkingLevel": "high"}
+        if "gemini-3" in lower:
+            config["thinkingConfig"] = {
+                "thinkingLevel": "minimal" if read_mode == "fast" else "low"
+            }
+        elif "2.5-flash" in lower or "flash" in lower:
+            config["thinkingConfig"] = {
+                "thinkingBudget": 0 if read_mode == "fast" else 1024
+            }
+        elif "2.5-pro" in lower and read_mode == "fast":
+            config["thinkingConfig"] = {"thinkingBudget": 256}
     return config
 
 
@@ -671,9 +671,9 @@ async def _invoke_provider(
     if read_timeout is not None:
         effective_read_timeout = read_timeout
     elif on_vercel:
-        effective_read_timeout = 75.0 if mode == "fast" else 105.0
+        effective_read_timeout = 40.0 if mode == "fast" else 90.0
     else:
-        effective_read_timeout = 75.0 if mode == "fast" else 120.0
+        effective_read_timeout = 50.0 if mode == "fast" else 110.0
 
     timeout = httpx.Timeout(
         connect=12.0 if on_vercel else 15.0,
@@ -681,7 +681,10 @@ async def _invoke_provider(
         write=20.0,
         pool=12.0 if on_vercel else 15.0,
     )
-    max_tokens = 8192 if mode == "fast" else 16384
+    max_tokens = 4096 if mode == "fast" else 8192
+    retry_budget_s = (
+        _503_RETRY_BUDGET_FAST_SECONDS if mode == "fast" else _503_RETRY_BUDGET_DEEP_SECONDS
+    )
     img_kb = (len(image_b64) * 3.0 / 4.0) / 1024.0 if image_b64 else 0.0
     started_at = time.monotonic()
 
@@ -859,7 +862,7 @@ async def _invoke_provider(
                 elapsed = time.monotonic() - started_at
                 if (
                     retry_attempt < len(_503_RETRY_BACKOFFS)
-                    and elapsed < _503_RETRY_BUDGET_SECONDS
+                    and elapsed < retry_budget_s
                 ):
                     base_delay, jitter_min, jitter_max = _503_RETRY_BACKOFFS[retry_attempt]
                     delay = base_delay + random.uniform(jitter_min, jitter_max)
@@ -978,7 +981,7 @@ async def extract_prescription_with_meta(
         model=resolved_model,
         base_url=base_url,
         system_prompt=system_prompt,
-        user_text=USER_PROMPT,
+        user_text=build_user_prompt(mode),
         image_b64=image_b64,
         mime_type=mime_type,
         json_mode=True,

@@ -12,7 +12,7 @@ from pillow_heif import register_heif_opener
 register_heif_opener()
 
 MAX_FILE_BYTES = 15 * 1024 * 1024
-MAX_IMAGE_EDGE = 1600
+MAX_IMAGE_EDGE = 1280
 ALLOWED_FORMATS = {"JPEG", "PNG", "WEBP", "HEIF", "HEIC"}
 
 
