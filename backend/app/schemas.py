@@ -160,6 +160,7 @@ class MaskedProviderSetting(BaseModel):
     masked_key: str
     is_active: bool
     updated_at: str
+    needs_resave: bool = False
 
 
 class SaveApiKeyResponse(MaskedProviderSetting):

@@ -166,6 +166,24 @@ def decrypt_key(token: str) -> str:
     return get_fernet().decrypt(token.encode("utf-8")).decode("utf-8")
 
 
+def _get_user_fernet(user_id: int) -> Fernet:
+    """Derive a deterministic per-user Fernet instance anchored to the master key."""
+    master_bytes = _get_fernet_key_bytes()
+    info = f"dococr-user-key-v1:{int(user_id)}".encode("utf-8")
+    derived_raw = hmac.new(master_bytes, info, hashlib.sha256).digest()
+    return Fernet(base64.urlsafe_b64encode(derived_raw))
+
+
+def encrypt_user_key(user_id: int, raw_key: str) -> str:
+    """Encrypt an LLM API key cryptographically bound to user_id."""
+    return _get_user_fernet(user_id).encrypt(raw_key.encode("utf-8")).decode("utf-8")
+
+
+def decrypt_user_key(user_id: int, token: str) -> str:
+    """Decrypt a user-bound LLM API key; raises InvalidToken for any other user_id."""
+    return _get_user_fernet(user_id).decrypt(token.encode("utf-8")).decode("utf-8")
+
+
 def mask_key(raw_key: str) -> str:
     """Return a masked display string for an API key."""
     if len(raw_key) <= 8:

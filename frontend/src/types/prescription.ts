@@ -81,6 +81,7 @@ export interface MaskedProviderSetting {
   masked_key: string;
   is_active: boolean;
   updated_at: string;
+  needs_resave?: boolean;
 }
 
 export interface SaveApiKeyResponse extends MaskedProviderSetting {

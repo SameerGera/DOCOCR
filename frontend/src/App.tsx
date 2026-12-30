@@ -350,6 +350,7 @@ export default function App() {
     (user: UserPublic) => {
       setCurrentUser(user);
       setActiveTab('editor');
+      setProvider('gemini');
       setSettingsLoaded(false);
       setSavedProviders([]);
       setModelName('');
@@ -918,9 +919,9 @@ export default function App() {
 
   return (
     <>
-      <div className="min-h-dvh bg-slate-100 px-3 pb-24 pt-3 text-slate-900 lg:pb-6 lg:pt-4 dark:bg-slate-950 dark:text-slate-100 print:hidden">
-        {/* Compact Mobile Top Bar (Account + Password + Logout + Theme) */}
-        <header className="mx-auto mb-3 flex max-w-xl items-center justify-between gap-2 lg:hidden">
+      <div className="min-h-dvh bg-slate-100 px-3 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-3 text-slate-900 min-[680px]:pb-6 min-[680px]:pt-4 dark:bg-slate-950 dark:text-slate-100 print:hidden">
+        {/* Compact Mobile Top Bar (< 680px: phones & Z Fold cover screen) */}
+        <header className="mx-auto mb-3 flex max-w-xl items-center justify-between gap-2 min-[680px]:hidden">
           <div className="flex min-w-0 items-center gap-2">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1e823b] text-white shadow-xs">
               <ScanLine className="h-4 w-4" />
@@ -969,23 +970,24 @@ export default function App() {
           </div>
         </header>
 
-        {/* Desktop Top App Bar & Segmented Switcher */}
-        <header className="mx-auto mb-4 hidden max-w-6xl items-center justify-between lg:flex">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#1e823b] text-white shadow-xs">
+        {/* Z Fold Unfolded / Tablet / Desktop Top App Bar & Segmented Switcher */}
+        <header className="mx-auto mb-4 hidden max-w-6xl items-center justify-between gap-3 min-[680px]:flex">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1e823b] text-white shadow-xs">
               <ScanLine className="h-5 w-5" />
             </div>
-            <div>
-              <h1 className="text-sm font-bold leading-tight text-slate-900 dark:text-slate-100">
-                Prescription Scanner &amp; Digitizer
+            <div className="min-w-0">
+              <h1 className="truncate text-sm font-bold leading-tight text-slate-900 dark:text-slate-100">
+                <span className="lg:hidden">Rx Scanner</span>
+                <span className="hidden lg:inline">Prescription Scanner &amp; Digitizer</span>
               </h1>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              <p className="hidden text-[11px] text-slate-500 lg:block dark:text-slate-400">
                 Handwritten Rx OCR • Patient History • Clean Print
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 lg:gap-2">
             <div
               role="tablist"
               aria-label="Workspace View"
@@ -1036,7 +1038,7 @@ export default function App() {
 
             <span
               title={`Signed in as @${currentUser.username}`}
-              className="inline-flex h-9 max-w-[160px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-xs dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+              className="inline-flex h-9 max-w-[120px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-xs lg:max-w-[160px] lg:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
             >
               <User className="h-3.5 w-3.5 shrink-0 text-[#1e823b] dark:text-emerald-400" />
               <span className="truncate">{accountLabel}</span>
@@ -1053,7 +1055,7 @@ export default function App() {
               className="inline-flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <KeyRound className="h-3.5 w-3.5" />
-              <span>Password</span>
+              <span className="hidden lg:inline">Password</span>
             </button>
 
             <button
@@ -1061,10 +1063,10 @@ export default function App() {
               onClick={cycleTheme}
               aria-label={`Theme: ${themeLabel}. Click to switch.`}
               title={`Theme: ${themeLabel}`}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 lg:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <ThemeIcon className="h-3.5 w-3.5" />
-              <span>{themeLabel}</span>
+              <span className="hidden lg:inline">{themeLabel}</span>
             </button>
 
             <button
@@ -1072,17 +1074,17 @@ export default function App() {
               onClick={() => void handleLogout()}
               aria-label="Log out"
               title="Log out"
-              className="inline-flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-red-600 shadow-xs transition hover:bg-red-50 dark:border-slate-800 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
+              className="inline-flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-red-600 shadow-xs transition hover:bg-red-50 lg:px-3 dark:border-slate-800 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
             >
               <LogOut className="h-3.5 w-3.5" />
-              <span>Log Out</span>
+              <span className="hidden lg:inline">Log Out</span>
             </button>
           </div>
         </header>
 
         {/* Swipe-to-dismiss Toast Notification (above mobile bottom tab bar) */}
         {toast && (
-          <div className="fixed bottom-20 right-4 z-50 max-w-sm lg:bottom-4 lg:right-4">
+          <div className="fixed bottom-20 right-4 z-50 max-w-[calc(100vw-2rem)] min-[680px]:bottom-4 min-[680px]:right-4 min-[680px]:max-w-sm">
             <div
               role="status"
               aria-live="polite"
@@ -1127,31 +1129,36 @@ export default function App() {
         {/* VIEW 1: EDITOR */}
         {activeTab === 'editor' ? (
           <div
+            data-fold-split={scanFile ? 'true' : undefined}
             className={
               scanFile
-                ? 'mx-auto max-w-6xl items-start lg:grid lg:grid-cols-12 lg:gap-6'
+                ? 'mx-auto max-w-6xl items-start min-[680px]:grid min-[680px]:grid-cols-12 min-[680px]:gap-6'
                 : 'mx-auto max-w-xl'
             }
           >
-            {/* Desktop Sticky Scan Viewer (Left Column) */}
+            {/* Z Fold Unfolded / Desktop Sticky Scan Viewer (Left Column) */}
             {scanFile && (
-              <div className="hidden lg:sticky lg:top-4 lg:col-span-5 lg:block">
+              <div
+                data-fold-pane="left"
+                className="hidden min-[680px]:sticky min-[680px]:top-4 min-[680px]:col-span-5 min-[680px]:block"
+              >
                 <ScanViewer file={scanFile} />
               </div>
             )}
 
             {/* Main Prescription Card */}
             <main
+              data-fold-pane={scanFile ? 'right' : undefined}
               onPaste={handleCardPaste}
               onDragEnter={handleDragEnter}
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
-              className={`space-y-5 rounded-2xl border bg-white p-4 shadow-sm transition sm:p-5 dark:bg-slate-900 ${
+              className={`space-y-5 rounded-2xl border bg-white p-3.5 shadow-sm transition min-[420px]:p-4 sm:p-5 dark:bg-slate-900 ${
                 isDragging
                   ? 'border-dashed border-blue-500 ring-4 ring-blue-100 dark:ring-blue-950'
                   : 'border-slate-200 dark:border-slate-800'
-              } ${scanFile ? 'lg:col-span-7' : ''}`}
+              } ${scanFile ? 'min-[680px]:col-span-7' : ''}`}
             >
               {/* Copied-to-New-Rx Safety Banner */}
               {copiedFromBanner && (
@@ -1206,7 +1213,7 @@ export default function App() {
                   className="hidden"
                 />
 
-                <div className="flex gap-3">
+                <div className="flex flex-col gap-2 min-[375px]:flex-row min-[375px]:gap-3">
                   <button
                     type="button"
                     disabled={isScanning}
@@ -1215,9 +1222,9 @@ export default function App() {
                         fileInputRef.current?.click();
                       }
                     }}
-                    className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-lg bg-[#1e823b] px-4 py-3 text-sm font-bold text-white transition hover:bg-[#17692f] disabled:cursor-not-allowed disabled:opacity-70"
+                    className="flex min-h-[48px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#1e823b] px-4 py-3 text-sm font-bold text-white transition hover:bg-[#17692f] disabled:cursor-not-allowed disabled:opacity-70"
                   >
-                    <Camera className="h-4 w-4" />
+                    <Camera className="h-4 w-4 shrink-0" />
                     <span>{isScanning ? 'SCANNING...' : 'SCAN PRESCRIPTION'}</span>
                   </button>
 
@@ -1226,7 +1233,7 @@ export default function App() {
                     onClick={() => window.print()}
                     className="flex min-h-[48px] items-center justify-center gap-2 rounded-lg bg-[#0d6efd] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#0b5ed7]"
                   >
-                    <Printer className="h-4 w-4" />
+                    <Printer className="h-4 w-4 shrink-0" />
                     <span>Print</span>
                   </button>
                 </div>
@@ -1330,7 +1337,7 @@ export default function App() {
                   )}
 
                   {scanFile && (
-                    <div className="lg:hidden">
+                    <div className="min-[680px]:hidden">
                       <button
                         type="button"
                         onClick={() => setMobileViewerOpen((prev) => !prev)}
@@ -1417,7 +1424,7 @@ export default function App() {
                         {phoneMatch.visit_count}{' '}
                         {phoneMatch.visit_count === 1 ? 'visit' : 'visits'}
                       </span>
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => {
@@ -1439,7 +1446,7 @@ export default function App() {
                             }));
                             vibrateLight();
                           }}
-                          className="min-h-[32px] rounded-lg border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-bold text-blue-800 hover:bg-blue-100 dark:border-blue-700 dark:bg-slate-900 dark:text-blue-200 dark:hover:bg-blue-900/50"
+                          className="min-h-[40px] rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-[11px] font-bold text-blue-800 hover:bg-blue-100 sm:min-h-[32px] dark:border-blue-700 dark:bg-slate-900 dark:text-blue-200 dark:hover:bg-blue-900/50"
                         >
                           Fill Name/Age
                         </button>
@@ -1450,7 +1457,7 @@ export default function App() {
                             setActiveTab('records');
                             bumpRecords();
                           }}
-                          className="min-h-[32px] rounded-lg bg-[#0d6efd] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#0b5ed7]"
+                          className="min-h-[40px] rounded-lg bg-[#0d6efd] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#0b5ed7] sm:min-h-[32px]"
                         >
                           Open History
                         </button>
@@ -1460,7 +1467,7 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-12 gap-3">
-                  <div className="col-span-6">
+                  <div className="col-span-12 min-[460px]:col-span-6">
                     <label
                       htmlFor="patient-name"
                       className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
@@ -1482,7 +1489,7 @@ export default function App() {
                     />
                   </div>
 
-                  <div className="col-span-3">
+                  <div className="col-span-6 min-[460px]:col-span-3">
                     <label
                       htmlFor="patient-age-sex"
                       className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
@@ -1504,7 +1511,7 @@ export default function App() {
                     />
                   </div>
 
-                  <div className="col-span-3">
+                  <div className="col-span-6 min-[460px]:col-span-3">
                     <label
                       htmlFor="patient-date"
                       className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
@@ -1657,19 +1664,19 @@ export default function App() {
 
               {/* Section 8 — Bottom Utility Row */}
               <section className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="grid grid-cols-2 gap-2 min-[460px]:flex min-[460px]:flex-wrap min-[460px]:items-center">
                   <button
                     type="button"
                     disabled={isSavingRecord}
                     onClick={() => void handleSaveRecord()}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-900 disabled:opacity-60 sm:min-h-[36px] dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-900 disabled:opacity-60 sm:min-h-[36px] dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
                   >
-                    <Save className="h-3.5 w-3.5" />
-                    <span>
+                    <Save className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
                       {isSavingRecord
                         ? 'Saving...'
                         : activeRecordId !== null
-                        ? `Save Record (#${activeRecordId})`
+                        ? `Save (#${activeRecordId})`
                         : 'Save Record'}
                     </span>
                   </button>
@@ -1680,27 +1687,27 @@ export default function App() {
                       setActiveTab('records');
                       bumpRecords();
                     }}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
-                    <History className="h-3.5 w-3.5" />
+                    <History className="h-3.5 w-3.5 shrink-0" />
                     <span>History</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setShowRawOcr((prev) => !prev)}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
-                    <FileText className="h-3.5 w-3.5" />
-                    <span>Raw OCR Text</span>
+                    <FileText className="h-3.5 w-3.5 shrink-0" />
+                    <span>Raw OCR</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={handleClearForm}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700 sm:ml-auto sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-red-800 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700 min-[460px]:ml-auto sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-red-800 dark:hover:bg-red-950/40 dark:hover:text-red-400"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
+                    <RotateCcw className="h-3.5 w-3.5 shrink-0" />
                     <span>Clear Form</span>
                   </button>
                 </div>
@@ -1885,10 +1892,10 @@ export default function App() {
         </div>
       )}
 
-      {/* Mobile-Native Fixed Bottom Tab Bar (no transform/filter on ancestors) */}
+      {/* Mobile-Native Fixed Bottom Tab Bar (< 680px only) */}
       <nav
         aria-label="Mobile Navigation"
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 pb-[max(8px,env(safe-area-inset-bottom))] shadow-lg lg:hidden dark:border-slate-800 dark:bg-slate-900/95 print:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 pb-[max(8px,env(safe-area-inset-bottom))] shadow-lg min-[680px]:hidden dark:border-slate-800 dark:bg-slate-900/95 print:hidden"
       >
         <div className="mx-auto grid max-w-md grid-cols-2 px-2 pt-1">
           <button

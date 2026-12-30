@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.database import (
@@ -27,8 +28,8 @@ from app.schemas import (
     UserPublic,
 )
 from app.security import (
-    decrypt_key,
-    encrypt_key,
+    decrypt_user_key,
+    encrypt_user_key,
     mask_key,
     redact_secret,
     sanitize_and_validate_api_key,
@@ -46,15 +47,25 @@ from app.services.llm_router import (
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
 
 
-def _to_masked(row: dict) -> MaskedProviderSetting:
-    raw_key = decrypt_key(row["encrypted_api_key"])
+_RESAVE_DETAIL = "Saved API key could not be decrypted — please re-save your API key."
+
+
+def _to_masked(user_id: int, row: dict) -> MaskedProviderSetting:
+    needs_resave = False
+    try:
+        raw_key = decrypt_user_key(user_id, row["encrypted_api_key"])
+        masked_value = mask_key(raw_key)
+    except InvalidToken:
+        masked_value = "Key needs re-save"
+        needs_resave = True
     return MaskedProviderSetting(
         provider=row["provider"],
         model_name=row["model_name"],
         base_url=row["base_url"],
-        masked_key=mask_key(raw_key),
+        masked_key=masked_value,
         is_active=bool(row["is_active"]),
         updated_at=row["updated_at"],
+        needs_resave=needs_resave,
     )
 
 
@@ -74,7 +85,7 @@ async def get_api_keys(
     providers: list[MaskedProviderSetting] = []
     active_provider: ProviderType | None = None
     for row in rows:
-        masked = _to_masked(row)
+        masked = _to_masked(current_user.id, row)
         if masked.is_active and active_provider is None:
             active_provider = masked.provider
         providers.append(masked)
@@ -126,7 +137,7 @@ async def save_api_key(
     else:
         model_name = resolve_default_model(payload.provider)
 
-    encrypted = encrypt_key(clean_key)
+    encrypted = encrypt_user_key(current_user.id, clean_key)
     saved = await upsert_provider_setting(
         user_id=current_user.id,
         provider=payload.provider,
@@ -174,7 +185,10 @@ async def list_models_endpoint(
     else:
         stored = await get_provider_setting(current_user.id, payload.provider)
         if stored is not None:
-            api_key = decrypt_key(stored["encrypted_api_key"])
+            try:
+                api_key = decrypt_user_key(current_user.id, stored["encrypted_api_key"])
+            except InvalidToken as exc:
+                raise HTTPException(status_code=400, detail=_RESAVE_DETAIL) from exc
             base_url = base_url or stored["base_url"]
         elif payload.provider != "openrouter":
             raise HTTPException(
@@ -225,7 +239,7 @@ async def update_model_endpoint(
             status_code=404,
             detail=f"No API key saved for provider '{payload.provider}'",
         )
-    return _to_masked(updated)
+    return _to_masked(current_user.id, updated)
 
 
 @router.post("/test-key", response_model=TestApiKeyResponse)
@@ -250,7 +264,10 @@ async def test_saved_or_submitted_key(
                 status_code=400,
                 detail=f"No API key saved for provider '{payload.provider}'",
             )
-        api_key = decrypt_key(stored["encrypted_api_key"])
+        try:
+            api_key = decrypt_user_key(current_user.id, stored["encrypted_api_key"])
+        except InvalidToken as exc:
+            raise HTTPException(status_code=400, detail=_RESAVE_DETAIL) from exc
         model_name = model_name or stored["model_name"]
         base_url = base_url or stored["base_url"]
 

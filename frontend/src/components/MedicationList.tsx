@@ -77,13 +77,13 @@ export default function MedicationList({ medications, onChange }: MedicationList
                     : 'border-slate-200 bg-slate-50/40 dark:border-slate-800 dark:bg-slate-800/40'
                 }`}
               >
-                {/* Row A: Form + Medicine Name + Strength + Delete */}
+                {/* Row A: Form + Strength + Delete on narrow screens, single row >= 460px */}
                 <div className="grid grid-cols-12 gap-2">
                   <select
                     aria-label={`Medication ${index + 1} form`}
                     value={med.form ?? ''}
                     onChange={(e) => updateMedication(index, { form: e.target.value || null })}
-                    className="col-span-3 min-h-[44px] rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-base text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:col-span-2 sm:min-h-[36px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    className="order-1 col-span-5 min-h-[44px] rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-base text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 min-[460px]:col-span-2 sm:min-h-[36px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   >
                     {FORM_OPTIONS.map((opt) => (
                       <option key={opt || 'blank'} value={opt}>
@@ -98,7 +98,7 @@ export default function MedicationList({ medications, onChange }: MedicationList
                     value={med.name}
                     onChange={(e) => updateMedication(index, { name: e.target.value })}
                     placeholder="Medicine Name"
-                    className="col-span-7 min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:col-span-6 sm:min-h-[36px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                    className="order-4 col-span-12 min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base font-medium text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 min-[460px]:order-2 min-[460px]:col-span-6 sm:min-h-[36px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                   />
 
                   <input
@@ -107,7 +107,7 @@ export default function MedicationList({ medications, onChange }: MedicationList
                     value={med.strength ?? ''}
                     onChange={(e) => updateMedication(index, { strength: e.target.value || null })}
                     placeholder="500mg"
-                    className="col-span-10 min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:col-span-3 sm:min-h-[36px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+                    className="order-2 col-span-5 min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 min-[460px]:order-3 min-[460px]:col-span-3 sm:min-h-[36px] sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                   />
 
                   <button
@@ -115,14 +115,14 @@ export default function MedicationList({ medications, onChange }: MedicationList
                     onClick={() => removeMedication(index)}
                     aria-label={`Remove medication ${index + 1}`}
                     title="Remove medication"
-                    className="col-span-2 inline-flex min-h-[44px] items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-500 hover:border-red-300 hover:bg-red-50 hover:text-red-600 sm:col-span-1 sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:border-red-800 dark:hover:bg-red-950/50 dark:hover:text-red-400"
+                    className="order-3 col-span-2 inline-flex min-h-[44px] items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-500 hover:border-red-300 hover:bg-red-50 hover:text-red-600 min-[460px]:order-4 min-[460px]:col-span-1 sm:min-h-[36px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:border-red-800 dark:hover:bg-red-950/50 dark:hover:text-red-400"
                   >
                     <X className="h-4 w-4" />
                   </button>
                 </div>
 
                 {/* Row B: Dosage Pattern + Frequency + Timing + Duration */}
-                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="mt-2 grid grid-cols-2 gap-2 min-[460px]:grid-cols-4">
                   <input
                     type="text"
                     aria-label={`Medication ${index + 1} dosage pattern`}

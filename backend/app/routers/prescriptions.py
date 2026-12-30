@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from typing import Optional
 
+from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Response, UploadFile
 
 from app.database import (
@@ -22,7 +23,7 @@ from app.schemas import (
     PrescriptionSummary,
     UserPublic,
 )
-from app.security import decrypt_key, validate_base_url
+from app.security import decrypt_user_key, validate_base_url
 from app.services.llm_router import extract_prescription, extract_prescription_with_meta
 from app.services.preprocessor import MAX_FILE_BYTES, preprocess_image
 
@@ -62,9 +63,18 @@ async def extract_prescription_endpoint(
     else:
         stored = await get_provider_setting(current_user.id, req_provider)
         if stored is None:
-            raise HTTPException(status_code=400, detail="No API key configured")
+            raise HTTPException(
+                status_code=400,
+                detail="No API key saved for your account. Paste and save your API key above.",
+            )
         resolved_provider = stored["provider"]
-        resolved_key = decrypt_key(stored["encrypted_api_key"])
+        try:
+            resolved_key = decrypt_user_key(current_user.id, stored["encrypted_api_key"])
+        except InvalidToken as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="Saved API key could not be decrypted — please re-save your API key.",
+            ) from exc
         resolved_model = req_model or stored["model_name"]
         resolved_base_url = req_base_url or stored["base_url"]
 
