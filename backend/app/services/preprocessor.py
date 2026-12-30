@@ -1,148 +1,72 @@
-"""RGB-preserving prescription image preprocessing for Vision LLMs.
-
-Intentionally avoids grayscale conversion and binarization so blue/black pen ink
-stays visually distinct from colored clinic letterheads, stamps, and watermarks.
-"""
+"""RGB-preserving prescription image preprocessor for Vision LLMs."""
 
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
 from io import BytesIO
-from typing import Final
+from typing import Optional
 
-from PIL import Image, ImageEnhance, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageFilter, ImageOps, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 
 register_heif_opener()
 
-MAX_IMAGE_EDGE: Final[int] = 2048
-JPEG_QUALITY: Final[int] = 90
-AUTOCONTRAST_CUTOFF: Final[float] = 0.5
-CONTRAST_FACTOR: Final[float] = 1.12
-SHARPNESS_FACTOR: Final[float] = 1.2
-
-ALLOWED_FORMATS: Final[frozenset[str]] = frozenset(
-    {"JPEG", "JPG", "PNG", "WEBP", "TIFF", "BMP", "HEIF", "HEIC", "MPO"}
-)
+MAX_FILE_BYTES = 15 * 1024 * 1024
+MAX_IMAGE_EDGE = 2048
+ALLOWED_FORMATS = {"JPEG", "PNG", "WEBP", "HEIF", "HEIC"}
 
 
-class ImageProcessingError(ValueError):
-    """Raised when an uploaded prescription file cannot be processed as a valid image."""
+class ImageValidationError(Exception):
+    """Raised when an uploaded image fails validation or decoding."""
+
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
 
 
-@dataclass(frozen=True, slots=True)
-class PreprocessedImage:
-    """Processed RGB JPEG payload ready for Vision LLM base64 transmission."""
-
-    data: bytes
-    base64_data: str
-    mime_type: str
-    original_format: str
-    original_width: int
-    original_height: int
-    processed_width: int
-    processed_height: int
-    processed_bytes: int
-
-
-def _to_rgb_preserving_color(image: Image.Image) -> Image.Image:
-    """Convert any supported image mode to RGB without discarding ink color."""
-    if image.mode == "RGB":
-        return image.copy()
-
-    if image.mode in ("RGBA", "LA", "PA"):
-        rgba = image.convert("RGBA")
-        background = Image.new("RGB", rgba.size, (255, 255, 255))
-        background.paste(rgba, mask=rgba.getchannel("A"))
-        return background
-
-    if image.mode == "P" and "transparency" in image.info:
-        rgba = image.convert("RGBA")
-        background = Image.new("RGB", rgba.size, (255, 255, 255))
-        background.paste(rgba, mask=rgba.getchannel("A"))
-        return background
-
-    return image.convert("RGB")
-
-
-def _resize_if_needed(image: Image.Image, max_edge: int) -> Image.Image:
-    """Downscale oversized images with Lanczos resampling while keeping aspect ratio."""
-    width, height = image.size
-    longest = max(width, height)
-    if longest <= max_edge:
-        return image
-    scale = max_edge / float(longest)
-    new_size = (max(1, round(width * scale)), max(1, round(height * scale)))
-    return image.resize(new_size, Image.Resampling.LANCZOS)
-
-
-def preprocess_prescription_image(
+def preprocess_image(
     raw_bytes: bytes,
-    *,
-    max_upload_bytes: int,
-    max_edge: int = MAX_IMAGE_EDGE,
-) -> PreprocessedImage:
-    """Validate, EXIF-orient, enhance in RGB, and JPEG-encode a prescription scan."""
+    content_type: Optional[str] = None,
+) -> tuple[bytes, str, str]:
+    """Validate, EXIF-orient, resize, enhance in RGB, and JPEG-encode an image."""
+    _ = content_type
     if not raw_bytes:
-        raise ImageProcessingError("Uploaded file is empty.")
-    if len(raw_bytes) > max_upload_bytes:
-        limit_mb = max_upload_bytes / (1024 * 1024)
-        raise ImageProcessingError(
-            f"Uploaded image exceeds the maximum allowed size of {limit_mb:.1f} MB."
-        )
+        raise ImageValidationError(422, "Uploaded file is empty")
+    if len(raw_bytes) > MAX_FILE_BYTES:
+        raise ImageValidationError(413, "Image exceeds 15 MB limit")
 
     try:
-        with Image.open(BytesIO(raw_bytes)) as opened:
-            original_format = (opened.format or "UNKNOWN").upper()
-            if original_format not in ALLOWED_FORMATS:
-                raise ImageProcessingError(
-                    f"Unsupported image format '{original_format}'. "
-                    "Please upload a JPEG, PNG, WebP, HEIC, BMP, or TIFF image."
-                )
-
-            opened.load()
-            oriented = ImageOps.exif_transpose(opened)
-            original_width, original_height = oriented.size
-            rgb = _to_rgb_preserving_color(oriented)
-    except ImageProcessingError:
+        img = Image.open(BytesIO(raw_bytes))
+        img_format = (img.format or "").upper()
+        if img_format not in ALLOWED_FORMATS:
+            raise ImageValidationError(
+                422,
+                f"Unsupported image format '{img_format or 'unknown'}'. Allowed: JPEG, PNG, WEBP, HEIF, HEIC.",
+            )
+        img.load()
+    except ImageValidationError:
         raise
-    except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as exc:
-        raise ImageProcessingError(
-            "The uploaded file is corrupted or not a valid image."
-        ) from exc
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ImageValidationError(422, "Unsupported or corrupted image file") from exc
 
-    resized = _resize_if_needed(rgb, max_edge=max_edge)
+    img = ImageOps.exif_transpose(img)
+    if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        background = Image.new("RGB", rgba.size, (255, 255, 255))
+        background.paste(rgba, mask=rgba.getchannel("A"))
+        img = background
+    elif img.mode != "RGB":
+        img = img.convert("RGB")
 
-    # Preserve color hue/tone so blue/black handwriting separates from colored templates.
-    enhanced = ImageOps.autocontrast(
-        resized,
-        cutoff=AUTOCONTRAST_CUTOFF,
-        preserve_tone=True,
-    )
-    enhanced = ImageEnhance.Contrast(enhanced).enhance(CONTRAST_FACTOR)
-    enhanced = ImageEnhance.Sharpness(enhanced).enhance(SHARPNESS_FACTOR)
+    if max(img.size) > MAX_IMAGE_EDGE:
+        img.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
 
-    buffer = BytesIO()
-    # subsampling=0 (4:4:4 chroma) keeps thin blue/red handwritten strokes crisp.
-    enhanced.save(
-        buffer,
-        format="JPEG",
-        quality=JPEG_QUALITY,
-        optimize=True,
-        subsampling=0,
-    )
-    processed_bytes = buffer.getvalue()
-    processed_width, processed_height = enhanced.size
+    img = ImageOps.autocontrast(img, cutoff=1)
+    img = img.filter(ImageFilter.UnsharpMask(radius=1.2, percent=110, threshold=3))
 
-    return PreprocessedImage(
-        data=processed_bytes,
-        base64_data=base64.b64encode(processed_bytes).decode("ascii"),
-        mime_type="image/jpeg",
-        original_format=original_format,
-        original_width=original_width,
-        original_height=original_height,
-        processed_width=processed_width,
-        processed_height=processed_height,
-        processed_bytes=len(processed_bytes),
-    )
+    buf = BytesIO()
+    img.save(buf, format="JPEG", quality=90, subsampling=0, optimize=True)
+    out_bytes = buf.getvalue()
+    b64_str = base64.b64encode(out_bytes).decode("ascii")
+    return out_bytes, "image/jpeg", b64_str

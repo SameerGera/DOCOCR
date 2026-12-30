@@ -1,472 +1,344 @@
-"""Multi-provider Vision LLM router using httpx (Gemini, OpenAI, Anthropic, OpenRouter).
-
-Security & API invariants:
-- Never pass API keys in URL query strings (Gemini uses the `x-goog-api-key` header).
-- Never pass `temperature` overrides or deprecated `thinking_budget` parameters to Gemini.
-- Always validate Vision LLM JSON output through Pydantic v2 (`PrescriptionData`).
-- Always sanitize error messages before raising or returning them.
-"""
+"""Multi-provider Vision LLM router supporting Gemini, OpenAI, Anthropic, and OpenRouter."""
 
 from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, Optional
 
 import httpx
 from pydantic import ValidationError
 
-from app.config import get_default_model, get_llm_timeout_seconds
-from app.schemas import PrescriptionData, ProviderName
-from app.security import sanitize_error_message
-from app.services.preprocessor import PreprocessedImage
-from app.services.prompts import SYSTEM_PROMPT, USER_PROMPT
+from app.schemas import PrescriptionExtractionResponse
+from app.security import redact_secret
+from app.services.prompts import REPAIR_PROMPT, SYSTEM_PROMPT, USER_PROMPT
 
-_CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
+DEFAULT_MODELS: dict[str, str] = {
+    "gemini": "gemini-2.5-flash",
+    "openai": "gpt-4o",
+    "anthropic": "claude-sonnet-4-5",
+    "openrouter": "google/gemini-2.5-flash",
+}
 
+OPENROUTER_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
 ANTHROPIC_VERSION = "2023-06-01"
 
+_CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
 
-class LLMRouterError(RuntimeError):
-    """Structured error raised when an upstream Vision LLM call or parse fails."""
 
-    def __init__(self, message: str, *, status_code: int = 502) -> None:
-        super().__init__(message)
-        self.message = message
+class LLMProviderError(Exception):
+    """Structured error raised when an upstream Vision LLM request or parse fails."""
+
+    def __init__(self, status_code: int, detail: str, secret: Optional[str] = None) -> None:
+        sanitized = redact_secret(detail, secret)
+        super().__init__(sanitized)
         self.status_code = status_code
+        self.detail = sanitized
 
 
-def extract_json_object(raw_text: str) -> dict[str, Any]:
-    """Extract the first valid JSON object from model output text."""
-    text = (raw_text or "").strip()
-    if not text:
-        raise ValueError("Model returned an empty response.")
-
-    # Attempt direct parse first.
-    try:
-        parsed = json.loads(text)
-        if isinstance(parsed, dict):
-            return parsed
-    except json.JSONDecodeError:
-        pass
-
-    # Check fenced markdown code blocks.
-    for match in _CODE_FENCE_RE.finditer(text):
-        candidate = match.group(1).strip()
-        try:
-            parsed = json.loads(candidate)
-            if isinstance(parsed, dict):
-                return parsed
-        except json.JSONDecodeError:
-            continue
-
-    # Fall back to scanning for the first balanced JSON object.
-    decoder = json.JSONDecoder()
-    for idx, ch in enumerate(text):
-        if ch != "{":
-            continue
-        try:
-            parsed, _ = decoder.raw_decode(text, idx)
-            if isinstance(parsed, dict):
-                return parsed
-        except json.JSONDecodeError:
-            continue
-
-    raise ValueError("Model response did not contain a valid JSON object.")
+def resolve_default_model(provider: str, model: Optional[str] = None) -> str:
+    """Return explicit model name if supplied, else provider default."""
+    cleaned = (model or "").strip()
+    if cleaned:
+        return cleaned
+    normalized = provider.strip().lower()
+    if normalized not in DEFAULT_MODELS:
+        raise LLMProviderError(400, f"Unsupported provider '{provider}'")
+    return DEFAULT_MODELS[normalized]
 
 
-def _extract_provider_error_detail(response: httpx.Response) -> str:
+def _strip_markdown_fences(text: str) -> str:
+    cleaned = (text or "").strip()
+    match = _CODE_FENCE_RE.match(cleaned)
+    if match:
+        return match.group(1).strip()
+    return cleaned
+
+
+def _extract_error_message(response: httpx.Response) -> str:
     try:
         body = response.json()
     except ValueError:
         return response.text.strip()[:300]
-
     if isinstance(body, dict):
         err = body.get("error")
-        if isinstance(err, dict):
-            msg = err.get("message")
-            if isinstance(msg, str) and msg.strip():
-                return msg.strip()[:300]
-        elif isinstance(err, str) and err.strip():
+        if isinstance(err, dict) and isinstance(err.get("message"), str):
+            return err["message"].strip()[:300]
+        if isinstance(err, str) and err.strip():
             return err.strip()[:300]
-        msg = body.get("message")
-        if isinstance(msg, str) and msg.strip():
-            return msg.strip()[:300]
+        if isinstance(body.get("message"), str):
+            return body["message"].strip()[:300]
     return response.text.strip()[:300]
 
 
-def _raise_for_provider_status(
-    provider: ProviderName,
-    response: httpx.Response,
-    api_key: str,
-) -> None:
+def _raise_for_status(response: httpx.Response, api_key: str) -> None:
     if response.is_success:
         return
-
-    detail = sanitize_error_message(
-        _extract_provider_error_detail(response),
-        secrets=(api_key,),
-    )
     code = response.status_code
     if code in (401, 403):
-        raise LLMRouterError(
-            f"{provider} rejected the API key ({code}): {detail or 'Unauthorized'}",
-            status_code=401,
-        )
-    if code == 404:
-        raise LLMRouterError(
-            f"{provider} model or endpoint was not found (404): {detail or 'Not found'}",
-            status_code=404,
+        raise LLMProviderError(
+            401,
+            "Invalid or unauthorized API key for provider",
+            secret=api_key,
         )
     if code == 429:
-        raise LLMRouterError(
-            f"{provider} rate limit exceeded (429): {detail or 'Too many requests'}",
-            status_code=429,
+        raise LLMProviderError(
+            429,
+            "Provider rate limit or quota exceeded",
+            secret=api_key,
         )
-    if code >= 500:
-        raise LLMRouterError(
-            f"{provider} upstream server error ({code}): {detail or 'Server error'}",
-            status_code=502,
-        )
-    raise LLMRouterError(
-        f"{provider} request failed ({code}): {detail or 'Bad request'}",
-        status_code=502,
+    if code in (400, 404):
+        message = _extract_error_message(response) or f"Provider rejected request ({code})"
+        raise LLMProviderError(400, message, secret=api_key)
+    raise LLMProviderError(
+        502,
+        "Upstream LLM provider error or timeout",
+        secret=api_key,
     )
 
 
 def _extract_gemini_text(payload: dict[str, Any]) -> str:
     candidates = payload.get("candidates")
     if not isinstance(candidates, list) or not candidates:
-        raise ValueError("Gemini response contained no candidates.")
-    first = candidates[0] if isinstance(candidates[0], dict) else {}
-    content = first.get("content") if isinstance(first.get("content"), dict) else {}
-    parts = content.get("parts")
+        return ""
+    content = candidates[0].get("content") if isinstance(candidates[0], dict) else {}
+    parts = content.get("parts") if isinstance(content, dict) else []
     if not isinstance(parts, list):
-        raise ValueError("Gemini response contained no content parts.")
+        return ""
     texts = [
-        part["text"]
-        for part in parts
-        if isinstance(part, dict) and isinstance(part.get("text"), str) and not part.get("thought")
+        p["text"]
+        for p in parts
+        if isinstance(p, dict) and isinstance(p.get("text"), str) and not p.get("thought")
     ]
     if not texts:
         texts = [
-            part["text"]
-            for part in parts
-            if isinstance(part, dict) and isinstance(part.get("text"), str)
+            p["text"]
+            for p in parts
+            if isinstance(p, dict) and isinstance(p.get("text"), str)
         ]
-    joined = "\n".join(texts).strip()
-    if not joined:
-        raise ValueError("Gemini returned empty text content.")
-    return joined
+    return "\n".join(texts).strip()
 
 
-def _extract_openai_like_text(payload: dict[str, Any], provider: str) -> str:
+def _extract_openai_text(payload: dict[str, Any]) -> str:
     choices = payload.get("choices")
     if not isinstance(choices, list) or not choices:
-        raise ValueError(f"{provider} response contained no choices.")
-    message = choices[0].get("message") if isinstance(choices[0], dict) else None
-    if not isinstance(message, dict):
-        raise ValueError(f"{provider} response contained no message object.")
-    content = message.get("content")
-    if isinstance(content, str) and content.strip():
+        return ""
+    message = choices[0].get("message") if isinstance(choices[0], dict) else {}
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
         return content.strip()
     if isinstance(content, list):
-        parts = [
+        return "\n".join(
             item["text"]
             for item in content
             if isinstance(item, dict) and isinstance(item.get("text"), str)
-        ]
-        joined = "\n".join(parts).strip()
-        if joined:
-            return joined
-    raise ValueError(f"{provider} returned empty message content.")
+        ).strip()
+    return ""
 
 
 def _extract_anthropic_text(payload: dict[str, Any]) -> str:
     blocks = payload.get("content")
-    if not isinstance(blocks, list) or not blocks:
-        raise ValueError("Anthropic response contained no content blocks.")
-    parts = [
+    if not isinstance(blocks, list):
+        return ""
+    return "\n".join(
         block["text"]
         for block in blocks
         if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
-    ]
-    joined = "\n".join(parts).strip()
-    if not joined:
-        raise ValueError("Anthropic returned empty text content.")
-    return joined
+    ).strip()
 
 
-async def _call_gemini(
-    client: httpx.AsyncClient,
+async def _invoke_provider(
     *,
+    provider: str,
     api_key: str,
     model: str,
-    image: PreprocessedImage,
+    base_url: Optional[str],
+    system_prompt: str,
+    user_text: str,
+    image_b64: Optional[str] = None,
+    mime_type: Optional[str] = None,
+    json_mode: bool = True,
 ) -> str:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    headers = {
-        "x-goog-api-key": api_key,
-        "Content-Type": "application/json",
-    }
-    # Do NOT send `temperature` overrides or deprecated `thinking_budget` parameters.
-    body = {
-        "systemInstruction": {
-            "parts": [{"text": SYSTEM_PROMPT}],
-        },
-        "contents": [
-            {
-                "role": "user",
-                "parts": [
-                    {"text": USER_PROMPT},
-                    {
-                        "inlineData": {
-                            "mimeType": image.mime_type,
-                            "data": image.base64_data,
+    normalized = provider.strip().lower()
+
+    try:
+        async with httpx.AsyncClient(timeout=90.0) as client:
+            if normalized == "gemini":
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                headers = {
+                    "x-goog-api-key": api_key,
+                    "Content-Type": "application/json",
+                }
+                user_parts: list[dict[str, Any]] = [{"text": user_text}]
+                if image_b64 and mime_type:
+                    user_parts.append(
+                        {"inlineData": {"mimeType": mime_type, "data": image_b64}}
+                    )
+                body: dict[str, Any] = {
+                    "systemInstruction": {"parts": [{"text": system_prompt}]},
+                    "contents": [{"role": "user", "parts": user_parts}],
+                }
+                if json_mode:
+                    # Do NOT send temperature or thinking_budget on Gemini calls.
+                    body["generationConfig"] = {"responseMimeType": "application/json"}
+                response = await client.post(url, headers=headers, json=body)
+                _raise_for_status(response, api_key)
+                return _extract_gemini_text(response.json())
+
+            if normalized in ("openai", "openrouter"):
+                resolved_base = (
+                    (base_url or "").strip().rstrip("/")
+                    or (OPENROUTER_DEFAULT_BASE_URL if normalized == "openrouter" else OPENAI_DEFAULT_BASE_URL)
+                )
+                url = f"{resolved_base}/chat/completions"
+                headers = {
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                }
+                if image_b64 and mime_type:
+                    user_content: Any = [
+                        {"type": "text", "text": user_text},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{mime_type};base64,{image_b64}"},
+                        },
+                    ]
+                else:
+                    user_content = user_text
+                body = {
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_content},
+                    ],
+                }
+                if json_mode:
+                    body["response_format"] = {"type": "json_object"}
+                response = await client.post(url, headers=headers, json=body)
+                _raise_for_status(response, api_key)
+                return _extract_openai_text(response.json())
+
+            if normalized == "anthropic":
+                url = "https://api.anthropic.com/v1/messages"
+                headers = {
+                    "x-api-key": api_key,
+                    "anthropic-version": ANTHROPIC_VERSION,
+                    "Content-Type": "application/json",
+                }
+                content_blocks: list[dict[str, Any]] = []
+                if image_b64 and mime_type:
+                    content_blocks.append(
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": mime_type,
+                                "data": image_b64,
+                            },
                         }
-                    },
-                ],
-            }
-        ],
-        "generationConfig": {
-            "responseMimeType": "application/json",
-        },
-    }
-    response = await client.post(url, headers=headers, json=body)
-    _raise_for_provider_status("gemini", response, api_key)
-    return _extract_gemini_text(response.json())
+                    )
+                content_blocks.append({"type": "text", "text": user_text})
+                body = {
+                    "model": model,
+                    "max_tokens": 4096,
+                    "system": system_prompt,
+                    "messages": [{"role": "user", "content": content_blocks}],
+                }
+                response = await client.post(url, headers=headers, json=body)
+                _raise_for_status(response, api_key)
+                return _extract_anthropic_text(response.json())
+
+            raise LLMProviderError(400, f"Unsupported provider '{provider}'", secret=api_key)
+    except LLMProviderError:
+        raise
+    except httpx.HTTPError as exc:
+        raise LLMProviderError(
+            502,
+            "Upstream LLM provider error or timeout",
+            secret=api_key,
+        ) from exc
+    except ValueError as exc:
+        raise LLMProviderError(
+            502,
+            f"Invalid JSON envelope from provider: {exc}",
+            secret=api_key,
+        ) from exc
 
 
-async def _call_openai(
-    client: httpx.AsyncClient,
-    *,
-    api_key: str,
-    model: str,
-    image: PreprocessedImage,
-) -> str:
-    url = "https://api.openai.com/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-    body = {
-        "model": model,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": USER_PROMPT},
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": f"data:{image.mime_type};base64,{image.base64_data}",
-                            "detail": "high",
-                        },
-                    },
-                ],
-            },
-        ],
-    }
-    response = await client.post(url, headers=headers, json=body)
-    _raise_for_provider_status("openai", response, api_key)
-    return _extract_openai_like_text(response.json(), "openai")
-
-
-async def _call_anthropic(
-    client: httpx.AsyncClient,
-    *,
-    api_key: str,
-    model: str,
-    image: PreprocessedImage,
-) -> str:
-    url = "https://api.anthropic.com/v1/messages"
-    headers = {
-        "x-api-key": api_key,
-        "anthropic-version": ANTHROPIC_VERSION,
-        "Content-Type": "application/json",
-    }
-    body = {
-        "model": model,
-        "max_tokens": 4096,
-        "system": SYSTEM_PROMPT,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "image",
-                        "source": {
-                            "type": "base64",
-                            "media_type": image.mime_type,
-                            "data": image.base64_data,
-                        },
-                    },
-                    {"type": "text", "text": USER_PROMPT},
-                ],
-            }
-        ],
-    }
-    response = await client.post(url, headers=headers, json=body)
-    _raise_for_provider_status("anthropic", response, api_key)
-    return _extract_anthropic_text(response.json())
-
-
-async def _call_openrouter(
-    client: httpx.AsyncClient,
-    *,
-    api_key: str,
-    model: str,
-    image: PreprocessedImage,
-) -> str:
-    url = "https://openrouter.ai/api/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "X-Title": "Prescription Scanner & Digitizer",
-    }
-    body = {
-        "model": model,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": USER_PROMPT},
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": f"data:{image.mime_type};base64,{image.base64_data}",
-                        },
-                    },
-                ],
-            },
-        ],
-    }
-    response = await client.post(url, headers=headers, json=body)
-    _raise_for_provider_status("openrouter", response, api_key)
-    return _extract_openai_like_text(response.json(), "openrouter")
+def _parse_prescription(raw_text: str) -> PrescriptionExtractionResponse:
+    cleaned = _strip_markdown_fences(raw_text)
+    parsed = json.loads(cleaned)
+    return PrescriptionExtractionResponse.model_validate(parsed)
 
 
 async def extract_prescription(
-    *,
-    provider: ProviderName,
+    image_b64: str,
+    mime_type: str,
+    provider: str,
     api_key: str,
-    image: PreprocessedImage,
-    model: str | None = None,
-    transport: httpx.AsyncBaseTransport | None = None,
-) -> tuple[PrescriptionData, str]:
-    """Run Vision LLM extraction and validate the output via Pydantic v2."""
-    cleaned_key = api_key.strip()
-    if not cleaned_key:
-        raise LLMRouterError("API key is missing.", status_code=401)
-
-    resolved_model = (model or "").strip() or get_default_model(provider)
-    timeout = httpx.Timeout(get_llm_timeout_seconds())
-
-    try:
-        async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
-            if provider == "gemini":
-                raw_text = await _call_gemini(
-                    client, api_key=cleaned_key, model=resolved_model, image=image
-                )
-            elif provider == "openai":
-                raw_text = await _call_openai(
-                    client, api_key=cleaned_key, model=resolved_model, image=image
-                )
-            elif provider == "anthropic":
-                raw_text = await _call_anthropic(
-                    client, api_key=cleaned_key, model=resolved_model, image=image
-                )
-            elif provider == "openrouter":
-                raw_text = await _call_openrouter(
-                    client, api_key=cleaned_key, model=resolved_model, image=image
-                )
-            else:
-                raise LLMRouterError(f"Unsupported provider '{provider}'.", status_code=400)
-    except LLMRouterError:
-        raise
-    except httpx.TimeoutException as exc:
-        raise LLMRouterError(
-            f"Timed out waiting for {provider} Vision LLM response.",
-            status_code=504,
-        ) from exc
-    except httpx.HTTPError as exc:
-        safe = sanitize_error_message(str(exc), secrets=(cleaned_key,))
-        raise LLMRouterError(
-            f"Network error contacting {provider}: {safe}",
-            status_code=502,
-        ) from exc
-    except ValueError as exc:
-        safe = sanitize_error_message(str(exc), secrets=(cleaned_key,))
-        raise LLMRouterError(
-            f"Unexpected {provider} response format: {safe}",
-            status_code=502,
-        ) from exc
+    model: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> PrescriptionExtractionResponse:
+    """Extract and validate a structured prescription with at most 1 repair retry."""
+    resolved_model = resolve_default_model(provider, model)
+    raw_output = await _invoke_provider(
+        provider=provider,
+        api_key=api_key,
+        model=resolved_model,
+        base_url=base_url,
+        system_prompt=SYSTEM_PROMPT,
+        user_text=USER_PROMPT,
+        image_b64=image_b64,
+        mime_type=mime_type,
+        json_mode=True,
+    )
 
     try:
-        parsed_json = extract_json_object(raw_text)
-        validated = PrescriptionData.model_validate(parsed_json)
-    except (ValueError, ValidationError) as exc:
-        safe = sanitize_error_message(str(exc), secrets=(cleaned_key,))
-        raise LLMRouterError(
-            f"Vision LLM output failed PrescriptionData validation: {safe}",
-            status_code=502,
-        ) from exc
+        return _parse_prescription(raw_output)
+    except (json.JSONDecodeError, ValidationError) as first_exc:
+        repair_text = REPAIR_PROMPT.format(
+            validation_error=str(first_exc),
+            broken_output=raw_output,
+        )
+        repaired_output = await _invoke_provider(
+            provider=provider,
+            api_key=api_key,
+            model=resolved_model,
+            base_url=base_url,
+            system_prompt=SYSTEM_PROMPT,
+            user_text=repair_text,
+            image_b64=None,
+            mime_type=None,
+            json_mode=True,
+        )
+        try:
+            return _parse_prescription(repaired_output)
+        except (json.JSONDecodeError, ValidationError) as second_exc:
+            raise LLMProviderError(
+                422,
+                "Could not parse structured prescription from model output",
+                secret=api_key,
+            ) from second_exc
 
-    return validated, resolved_model
 
-
-async def test_provider_connection(
-    *,
-    provider: ProviderName,
+async def test_api_key(
+    provider: str,
     api_key: str,
-    model: str | None = None,
-    transport: httpx.AsyncBaseTransport | None = None,
-) -> tuple[bool, str, str]:
-    """Perform a lightweight authenticated metadata request to verify an API key."""
-    cleaned_key = api_key.strip()
-    resolved_model = (model or "").strip() or get_default_model(provider)
-    timeout = httpx.Timeout(min(get_llm_timeout_seconds(), 20.0))
-
-    try:
-        async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
-            if provider == "gemini":
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{resolved_model}"
-                response = await client.get(url, headers={"x-goog-api-key": cleaned_key})
-            elif provider == "openai":
-                url = "https://api.openai.com/v1/models"
-                response = await client.get(
-                    url,
-                    headers={"Authorization": f"Bearer {cleaned_key}"},
-                )
-            elif provider == "anthropic":
-                url = "https://api.anthropic.com/v1/models"
-                response = await client.get(
-                    url,
-                    headers={
-                        "x-api-key": cleaned_key,
-                        "anthropic-version": ANTHROPIC_VERSION,
-                    },
-                )
-            elif provider == "openrouter":
-                url = "https://openrouter.ai/api/v1/key"
-                response = await client.get(
-                    url,
-                    headers={"Authorization": f"Bearer {cleaned_key}"},
-                )
-            else:
-                raise LLMRouterError(f"Unsupported provider '{provider}'.", status_code=400)
-
-            _raise_for_provider_status(provider, response, cleaned_key)
-    except LLMRouterError as exc:
-        return False, resolved_model, sanitize_error_message(exc.message, secrets=(cleaned_key,))
-    except httpx.TimeoutException:
-        return False, resolved_model, f"Timed out connecting to {provider}."
-    except httpx.HTTPError as exc:
-        safe = sanitize_error_message(str(exc), secrets=(cleaned_key,))
-        return False, resolved_model, f"Network error connecting to {provider}: {safe}"
-
-    return True, resolved_model, f"Successfully connected to {provider} ({resolved_model})."
+    model: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> str:
+    """Run a tiny text-only ping to verify provider credentials and return resolved model name."""
+    resolved_model = resolve_default_model(provider, model)
+    await _invoke_provider(
+        provider=provider,
+        api_key=api_key,
+        model=resolved_model,
+        base_url=base_url,
+        system_prompt="You are a connectivity check. Reply concisely.",
+        user_text="Reply with OK",
+        image_b64=None,
+        mime_type=None,
+        json_mode=False,
+    )
+    return resolved_model

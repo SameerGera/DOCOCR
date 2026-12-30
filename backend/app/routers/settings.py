@@ -2,189 +2,121 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Header, HTTPException, Response, status
+from fastapi import APIRouter, HTTPException
 
-from app.config import SUPPORTED_PROVIDERS, get_default_model
 from app.database import (
-    delete_provider_setting,
     get_provider_setting,
-    list_provider_settings_public,
-    set_default_provider,
+    list_provider_settings,
     upsert_provider_setting,
 )
 from app.schemas import (
-    DefaultProviderRequest,
-    ProviderName,
-    ProviderSettingPublic,
-    ProviderSettingUpsert,
-    SettingsResponse,
-    TestConnectionResponse,
+    MaskedProviderSetting,
+    ProviderType,
+    SaveApiKeyRequest,
+    SettingsListResponse,
+    TestApiKeyRequest,
+    TestApiKeyResponse,
 )
-from app.security import (
-    SecurityConfigError,
-    decrypt_secret,
-    encrypt_secret,
-    mask_api_key,
-    sanitize_error_message,
+from app.security import decrypt_key, encrypt_key, mask_key, redact_secret
+from app.services.llm_router import (
+    LLMProviderError,
+    OPENROUTER_DEFAULT_BASE_URL,
+    resolve_default_model,
+    test_api_key,
 )
-from app.services.llm_router import test_provider_connection
 
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
 
 
-def _normalize_provider(provider: str) -> ProviderName:
-    normalized = provider.strip().lower()
-    if normalized not in SUPPORTED_PROVIDERS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"Unsupported provider '{provider}'. "
-                f"Expected one of: {', '.join(SUPPORTED_PROVIDERS)}."
-            ),
-        )
-    return normalized  # type: ignore[return-value]
-
-
-@router.get("", response_model=SettingsResponse)
-async def get_settings() -> SettingsResponse:
-    """List configuration status for all supported Vision LLM providers."""
-    stored_rows = await list_provider_settings_public()
-    by_provider = {row["provider"]: row for row in stored_rows}
-
-    providers: list[ProviderSettingPublic] = []
-    default_provider: ProviderName | None = None
-
-    for name in SUPPORTED_PROVIDERS:
-        row = by_provider.get(name)
-        if row is not None:
-            is_default = bool(row["is_default"])
-            if is_default:
-                default_provider = name  # type: ignore[assignment]
-            providers.append(
-                ProviderSettingPublic(
-                    provider=name,  # type: ignore[arg-type]
-                    configured=True,
-                    key_hint=row["key_hint"],
-                    model=row["model"],
-                    is_default=is_default,
-                    updated_at=row["updated_at"],
-                )
-            )
-        else:
-            providers.append(
-                ProviderSettingPublic(
-                    provider=name,  # type: ignore[arg-type]
-                    configured=False,
-                    key_hint=None,
-                    model=get_default_model(name),
-                    is_default=False,
-                    updated_at=None,
-                )
-            )
-
-    return SettingsResponse(providers=providers, default_provider=default_provider)
-
-
-@router.put("/{provider}", response_model=ProviderSettingPublic)
-async def upsert_setting(
-    provider: str,
-    payload: ProviderSettingUpsert,
-) -> ProviderSettingPublic:
-    """Encrypt and store a provider API key in the local SQLite vault."""
-    normalized = _normalize_provider(provider)
-    model = payload.model or get_default_model(normalized)
-
-    try:
-        encrypted = encrypt_secret(payload.api_key)
-    except SecurityConfigError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=sanitize_error_message(str(exc), secrets=(payload.api_key,)),
-        ) from exc
-
-    saved = await upsert_provider_setting(
-        provider=normalized,
-        api_key_encrypted=encrypted,
-        key_hint=mask_api_key(payload.api_key),
-        model=model,
-        is_default=payload.is_default,
+def _to_masked(row: dict) -> MaskedProviderSetting:
+    raw_key = decrypt_key(row["encrypted_api_key"])
+    return MaskedProviderSetting(
+        provider=row["provider"],
+        model_name=row["model_name"],
+        base_url=row["base_url"],
+        masked_key=mask_key(raw_key),
+        is_active=bool(row["is_active"]),
+        updated_at=row["updated_at"],
     )
-    return ProviderSettingPublic(
-        provider=normalized,
-        configured=True,
-        key_hint=saved["key_hint"],
-        model=saved["model"],
-        is_default=saved["is_default"],
+
+
+@router.get("/api-key", response_model=SettingsListResponse)
+async def get_api_keys() -> SettingsListResponse:
+    """List saved providers with masked keys only."""
+    rows = await list_provider_settings()
+    providers: list[MaskedProviderSetting] = []
+    active_provider: ProviderType | None = None
+    for row in rows:
+        masked = _to_masked(row)
+        if masked.is_active and active_provider is None:
+            active_provider = masked.provider
+        providers.append(masked)
+    return SettingsListResponse(active_provider=active_provider, providers=providers)
+
+
+@router.post("/api-key", response_model=MaskedProviderSetting)
+async def save_api_key(payload: SaveApiKeyRequest) -> MaskedProviderSetting:
+    """Encrypt and save a provider API key in SQLite."""
+    model_name = resolve_default_model(payload.provider, payload.model_name)
+    base_url = (payload.base_url or "").strip() or None
+    if payload.provider == "openrouter" and base_url is None:
+        base_url = OPENROUTER_DEFAULT_BASE_URL
+
+    encrypted = encrypt_key(payload.api_key)
+    saved = await upsert_provider_setting(
+        provider=payload.provider,
+        encrypted_api_key=encrypted,
+        model_name=model_name,
+        base_url=base_url,
+        set_active=payload.set_active,
+    )
+    return MaskedProviderSetting(
+        provider=saved["provider"],
+        model_name=saved["model_name"],
+        base_url=saved["base_url"],
+        masked_key=mask_key(payload.api_key),
+        is_active=bool(saved["is_active"]),
         updated_at=saved["updated_at"],
     )
 
 
-@router.post("/default", response_model=SettingsResponse)
-async def update_default_provider(payload: DefaultProviderRequest) -> SettingsResponse:
-    """Set which configured provider is used by default for scans."""
-    updated = await set_default_provider(payload.provider)
-    if not updated:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Provider '{payload.provider}' is not configured yet.",
-        )
-    return await get_settings()
+@router.post("/test-key", response_model=TestApiKeyResponse)
+async def test_saved_or_submitted_key(payload: TestApiKeyRequest) -> TestApiKeyResponse:
+    """Verify a submitted API key or the saved key for the given provider."""
+    api_key = (payload.api_key or "").strip()
+    model_name = payload.model_name
+    base_url = (payload.base_url or "").strip() or None
 
-
-@router.delete("/{provider}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_setting(provider: str) -> Response:
-    """Delete a stored API key from the local SQLite vault."""
-    normalized = _normalize_provider(provider)
-    deleted = await delete_provider_setting(normalized)
-    if not deleted:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No saved configuration found for provider '{normalized}'.",
-        )
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-@router.post("/{provider}/test", response_model=TestConnectionResponse)
-async def test_setting(
-    provider: str,
-    x_llm_api_key: str | None = Header(default=None, alias="X-LLM-API-Key"),
-    x_llm_model: str | None = Header(default=None, alias="X-LLM-Model"),
-) -> TestConnectionResponse:
-    """Verify an API key from header override or the SQLite vault."""
-    normalized = _normalize_provider(provider)
-    api_key = ""
-    model = (x_llm_model or "").strip() or None
-
-    if x_llm_api_key and x_llm_api_key.strip():
-        api_key = x_llm_api_key.strip()
-        model = model or get_default_model(normalized)
-    else:
-        record = await get_provider_setting(normalized)
-        if record is None:
+    if not api_key:
+        stored = await get_provider_setting(payload.provider)
+        if stored is None:
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=(
-                    f"No API key configured for '{normalized}'. "
-                    "Save a key first or provide the X-LLM-API-Key header."
-                ),
+                status_code=400,
+                detail=f"No API key saved for provider '{payload.provider}'",
             )
-        try:
-            api_key = decrypt_secret(record["api_key_encrypted"])
-        except SecurityConfigError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=str(exc),
-            ) from exc
-        model = model or record["model"]
+        api_key = decrypt_key(stored["encrypted_api_key"])
+        model_name = model_name or stored["model_name"]
+        base_url = base_url or stored["base_url"]
 
-    ok, resolved_model, message = await test_provider_connection(
-        provider=normalized,
-        api_key=api_key,
-        model=model,
-    )
-    return TestConnectionResponse(
-        ok=ok,
-        provider=normalized,
-        model=resolved_model,
-        message=sanitize_error_message(message, secrets=(api_key,)),
+    resolved_model = resolve_default_model(payload.provider, model_name)
+    try:
+        used_model = await test_api_key(
+            provider=payload.provider,
+            api_key=api_key,
+            model=resolved_model,
+            base_url=base_url,
+        )
+    except LLMProviderError as exc:
+        return TestApiKeyResponse(
+            ok=False,
+            provider=payload.provider,
+            model_name=resolved_model,
+            message=redact_secret(exc.detail, api_key),
+        )
+
+    return TestApiKeyResponse(
+        ok=True,
+        provider=payload.provider,
+        model_name=used_model,
+        message="API key verified successfully",
     )

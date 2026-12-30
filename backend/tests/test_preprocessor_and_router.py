@@ -1,0 +1,244 @@
+"""Unit tests for RGB-preserving preprocessor and multi-provider LLM router."""
+
+from __future__ import annotations
+
+import json
+from io import BytesIO
+from typing import Any
+
+import httpx
+import pytest
+from PIL import Image, ImageDraw
+
+from app.schemas import PrescriptionExtractionResponse
+from app.services.llm_router import LLMProviderError, extract_prescription
+from app.services.preprocessor import ImageValidationError, preprocess_image
+
+
+def _opd_fixture() -> dict[str, Any]:
+    return {
+        "raw_transcription": (
+            "City Diabetes Clinic\n"
+            "Dr. A. Mehta (Reg: DMC-4412)\n"
+            "Patient: Rajesh Kumar 54/M Date: 2026-12-30\n"
+            "BP 132/84, RBS 194 mg/dL, c/o fatigue\n"
+            "Dx: T2DM\n"
+            "Tab Glycomet 500mg 1-0-1 PC x 30d\n"
+            "Tab Atorva 10mg 0-0-1 HS x 30d\n"
+            "Inv: HbA1c, Lipid profile\n"
+            "Adv: Diabetic diet, RBS monitoring at home"
+        ),
+        "overall_confidence": "medium",
+        "doctor_info": {
+            "doctor_name": "Dr. A. Mehta",
+            "clinic_name": "City Diabetes Clinic",
+            "registration_no": "DMC-4412",
+        },
+        "patient": {
+            "name": "Rajesh Kumar",
+            "age_sex": "54/M",
+            "date": "2026-12-30",
+        },
+        "clinical": {
+            "vitals_and_complaints": "BP 132/84, RBS 194 mg/dL, c/o fatigue",
+            "diagnosis": "T2DM",
+        },
+        "medications": [
+            {
+                "form": "Tab",
+                "name": "Glycomet",
+                "generic_composition": "Metformin",
+                "strength": "500 mg",
+                "dosage_pattern": "1-0-1",
+                "frequency": "BD",
+                "timing": "PC",
+                "duration": "30 days",
+                "instructions": "After meals",
+                "confidence": "high",
+                "needs_review": False,
+                "uncertainty_note": None,
+            },
+            {
+                "form": "Tab",
+                "name": "Atorva",
+                "generic_composition": "Atorvastatin",
+                "strength": "10 mg",
+                "dosage_pattern": "0-0-1",
+                "frequency": "HS",
+                "timing": "At bedtime",
+                "duration": "30 days",
+                "instructions": None,
+                "confidence": "low",
+                "needs_review": True,
+                "uncertainty_note": "Strength digit smudged; verify 10 mg vs 20 mg.",
+            },
+        ],
+        "investigations_ordered": ["HbA1c", "Lipid profile"],
+        "advice_and_followup": "Diabetic diet\nRBS monitoring at home",
+        "unclear_or_missed_notes": ["Confirm Atorva strength with prescribing doctor."],
+    }
+
+
+def _make_rgb_png(width: int, height: int) -> bytes:
+    img = Image.new("RGB", (width, height), (250, 248, 240))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([0, 0, width, max(10, height // 12)], fill=(190, 30, 30))
+    draw.line([(20, height // 2), (width - 20, height // 2)], fill=(20, 60, 210), width=6)
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _install_mock_httpx(monkeypatch: pytest.MonkeyPatch, handler) -> None:
+    real_async_client = httpx.AsyncClient
+    transport = httpx.MockTransport(handler)
+
+    def factory(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
+
+
+def test_preprocessor_resizes_3000x2000_rgb_preserving_aspect_and_mode() -> None:
+    raw = _make_rgb_png(3000, 2000)
+    out_bytes, mime_type, b64_str = preprocess_image(raw, "image/png")
+
+    assert mime_type == "image/jpeg"
+    assert len(b64_str) > 0
+    with Image.open(BytesIO(out_bytes)) as img:
+        assert img.mode == "RGB"
+        assert max(img.size) == 2048
+        assert img.size == (2048, 1365)
+
+
+def test_preprocessor_rejects_oversized_payload_413() -> None:
+    oversized = b"\x00" * (15 * 1024 * 1024 + 1)
+    with pytest.raises(ImageValidationError) as exc_info:
+        preprocess_image(oversized, "image/jpeg")
+    assert exc_info.value.status_code == 413
+
+
+def test_preprocessor_rejects_corrupted_bytes_422() -> None:
+    with pytest.raises(ImageValidationError) as exc_info:
+        preprocess_image(b"not-a-valid-image", "image/jpeg")
+    assert exc_info.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_markdown_fenced_json_validates_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
+    fixture = _opd_fixture()
+    fenced = f"```json\n{json.dumps(fixture)}\n```"
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["headers"] = dict(request.headers)
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": fenced}]}}]},
+        )
+
+    _install_mock_httpx(monkeypatch, handler)
+    secret_key = "AIzaSyUnitTestSecretKey123456789"
+    result = await extract_prescription(
+        image_b64="ZmFrZQ==",
+        mime_type="image/jpeg",
+        provider="gemini",
+        api_key=secret_key,
+    )
+
+    assert isinstance(result, PrescriptionExtractionResponse)
+    assert result.patient.name == "Rajesh Kumar"
+    assert result.medications[0].name == "Glycomet"
+    assert result.medications[1].needs_review is True
+    assert "key=" not in captured["url"]
+    assert captured["headers"].get("x-goog-api-key") == secret_key
+    gen_config = captured["body"].get("generationConfig", {})
+    assert "temperature" not in gen_config
+    assert "thinking_budget" not in gen_config
+
+
+@pytest.mark.asyncio
+async def test_malformed_json_triggers_single_repair_retry_and_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _opd_fixture()
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "{broken json"}}]},
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": json.dumps(fixture)}}]},
+        )
+
+    _install_mock_httpx(monkeypatch, handler)
+    result = await extract_prescription(
+        image_b64="ZmFrZQ==",
+        mime_type="image/jpeg",
+        provider="openai",
+        api_key="sk-test-repair-retry-key-12345",
+    )
+
+    assert calls == 2
+    assert result.patient.name == "Rajesh Kumar"
+
+
+@pytest.mark.asyncio
+async def test_double_malformed_json_raises_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "still not json"}}]},
+        )
+
+    _install_mock_httpx(monkeypatch, handler)
+    with pytest.raises(LLMProviderError) as exc_info:
+        await extract_prescription(
+            image_b64="ZmFrZQ==",
+            mime_type="image/jpeg",
+            provider="openai",
+            api_key="sk-test-double-bad-key-12345",
+        )
+
+    assert calls == 2
+    assert exc_info.value.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("upstream_status", [401, 429])
+async def test_upstream_error_mapping_and_secret_redaction(
+    monkeypatch: pytest.MonkeyPatch,
+    upstream_status: int,
+) -> None:
+    secret_key = "sk-super-secret-do-not-leak-987654"
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            upstream_status,
+            json={"error": {"message": f"Rejected token {secret_key}"}},
+        )
+
+    _install_mock_httpx(monkeypatch, handler)
+    with pytest.raises(LLMProviderError) as exc_info:
+        await extract_prescription(
+            image_b64="ZmFrZQ==",
+            mime_type="image/jpeg",
+            provider="openai",
+            api_key=secret_key,
+        )
+
+    assert exc_info.value.status_code == upstream_status
+    assert secret_key not in exc_info.value.detail

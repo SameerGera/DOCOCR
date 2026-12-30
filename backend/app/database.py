@@ -1,17 +1,21 @@
-"""Async SQLite persistence layer for encrypted API keys and saved prescriptions."""
+"""Async SQLite persistence layer via aiosqlite."""
 
 from __future__ import annotations
 
 import json
-import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator
+from pathlib import Path
+from typing import Any, AsyncIterator, Optional
 
 import aiosqlite
 
 from app.config import get_db_path
-from app.schemas import PrescriptionData
+from app.schemas import (
+    PrescriptionExtractionResponse,
+    PrescriptionRecord,
+    PrescriptionSummary,
+)
 
 
 def _utc_now() -> str:
@@ -21,25 +25,23 @@ def _utc_now() -> str:
 @asynccontextmanager
 async def _open_db() -> AsyncIterator[aiosqlite.Connection]:
     db_path = get_db_path()
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    async with aiosqlite.connect(str(db_path)) as conn:
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    async with aiosqlite.connect(db_path) as conn:
         conn.row_factory = aiosqlite.Row
-        await conn.execute("PRAGMA foreign_keys = ON;")
-        await conn.execute("PRAGMA journal_mode = WAL;")
         yield conn
 
 
 async def init_db() -> None:
-    """Create database tables and indexes if they do not already exist."""
+    """Create provider_settings and prescriptions tables if they do not exist."""
     async with _open_db() as conn:
         await conn.execute(
             """
             CREATE TABLE IF NOT EXISTS provider_settings (
                 provider TEXT PRIMARY KEY,
-                api_key_encrypted TEXT NOT NULL,
-                key_hint TEXT NOT NULL,
-                model TEXT NOT NULL,
-                is_default INTEGER NOT NULL DEFAULT 0,
+                encrypted_api_key TEXT NOT NULL,
+                model_name TEXT NOT NULL,
+                base_url TEXT,
+                is_active INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
             )
             """
@@ -47,381 +49,209 @@ async def init_db() -> None:
         await conn.execute(
             """
             CREATE TABLE IF NOT EXISTS prescriptions (
-                id TEXT PRIMARY KEY,
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
                 patient_name TEXT,
-                doctor_name TEXT,
-                clinic_name TEXT,
-                prescription_date TEXT,
-                diagnosis_summary TEXT,
+                visit_date TEXT,
+                diagnosis TEXT NOT NULL DEFAULT '',
+                overall_confidence TEXT NOT NULL DEFAULT 'medium',
                 medication_count INTEGER NOT NULL DEFAULT 0,
-                needs_review_count INTEGER NOT NULL DEFAULT 0,
-                provider TEXT,
-                model TEXT,
-                raw_transcription TEXT NOT NULL,
-                structured_json TEXT NOT NULL,
-                notes TEXT,
+                payload_json TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
             """
         )
-        await conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_prescriptions_created_at ON prescriptions(created_at DESC)"
-        )
-        await conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_prescriptions_patient_name ON prescriptions(patient_name)"
-        )
         await conn.commit()
-
-
-# ---------------------------------------------------------------------------
-# Provider API key vault CRUD
-# ---------------------------------------------------------------------------
 
 
 async def upsert_provider_setting(
-    *,
     provider: str,
-    api_key_encrypted: str,
-    key_hint: str,
-    model: str,
-    is_default: bool,
+    encrypted_api_key: str,
+    model_name: str,
+    base_url: Optional[str],
+    set_active: bool = True,
 ) -> dict[str, Any]:
-    """Insert or update an encrypted provider configuration."""
+    """Upsert an encrypted provider setting and optionally mark it active."""
     now = _utc_now()
     async with _open_db() as conn:
-        cursor = await conn.execute(
-            "SELECT COUNT(*) AS cnt FROM provider_settings WHERE is_default = 1"
-        )
-        row = await cursor.fetchone()
-        has_existing_default = bool(row and row["cnt"] > 0)
+        if set_active:
+            await conn.execute("UPDATE provider_settings SET is_active = 0")
 
-        effective_default = is_default or not has_existing_default
-        if effective_default:
-            await conn.execute("UPDATE provider_settings SET is_default = 0")
-
+        is_active_val = 1 if set_active else 0
         await conn.execute(
             """
             INSERT INTO provider_settings (
-                provider, api_key_encrypted, key_hint, model, is_default, updated_at
+                provider, encrypted_api_key, model_name, base_url, is_active, updated_at
             )
             VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(provider) DO UPDATE SET
-                api_key_encrypted = excluded.api_key_encrypted,
-                key_hint = excluded.key_hint,
-                model = excluded.model,
-                is_default = excluded.is_default,
+                encrypted_api_key = excluded.encrypted_api_key,
+                model_name = excluded.model_name,
+                base_url = excluded.base_url,
+                is_active = excluded.is_active,
                 updated_at = excluded.updated_at
             """,
-            (
-                provider,
-                api_key_encrypted,
-                key_hint,
-                model,
-                1 if effective_default else 0,
-                now,
-            ),
+            (provider, encrypted_api_key, model_name, base_url, is_active_val, now),
         )
         await conn.commit()
 
-    return {
-        "provider": provider,
-        "key_hint": key_hint,
-        "model": model,
-        "is_default": effective_default,
-        "updated_at": now,
-    }
-
-
-async def list_provider_settings_public() -> list[dict[str, Any]]:
-    """Return all stored provider metadata without encrypted or raw keys."""
-    async with _open_db() as conn:
         cursor = await conn.execute(
             """
-            SELECT provider, key_hint, model, is_default, updated_at
-            FROM provider_settings
-            ORDER BY provider ASC
-            """
-        )
-        rows = await cursor.fetchall()
-    return [
-        {
-            "provider": row["provider"],
-            "key_hint": row["key_hint"],
-            "model": row["model"],
-            "is_default": bool(row["is_default"]),
-            "updated_at": row["updated_at"],
-        }
-        for row in rows
-    ]
-
-
-async def get_provider_setting(provider: str) -> dict[str, Any] | None:
-    """Return a single provider row including ciphertext for internal backend use."""
-    async with _open_db() as conn:
-        cursor = await conn.execute(
-            """
-            SELECT provider, api_key_encrypted, key_hint, model, is_default, updated_at
+            SELECT provider, encrypted_api_key, model_name, base_url, is_active, updated_at
             FROM provider_settings
             WHERE provider = ?
             """,
             (provider,),
         )
         row = await cursor.fetchone()
-    if row is None:
-        return None
+
+    assert row is not None
     return {
         "provider": row["provider"],
-        "api_key_encrypted": row["api_key_encrypted"],
-        "key_hint": row["key_hint"],
-        "model": row["model"],
-        "is_default": bool(row["is_default"]),
+        "encrypted_api_key": row["encrypted_api_key"],
+        "model_name": row["model_name"],
+        "base_url": row["base_url"],
+        "is_active": bool(row["is_active"]),
         "updated_at": row["updated_at"],
     }
 
 
-async def get_default_provider_setting() -> dict[str, Any] | None:
-    """Return the default configured provider row, falling back to the most recent."""
+async def list_provider_settings() -> list[dict[str, Any]]:
+    """List all stored provider settings."""
     async with _open_db() as conn:
         cursor = await conn.execute(
             """
-            SELECT provider, api_key_encrypted, key_hint, model, is_default, updated_at
+            SELECT provider, encrypted_api_key, model_name, base_url, is_active, updated_at
             FROM provider_settings
-            ORDER BY is_default DESC, updated_at DESC
-            LIMIT 1
+            ORDER BY is_active DESC, updated_at DESC, provider ASC
             """
         )
-        row = await cursor.fetchone()
-    if row is None:
-        return None
-    return {
-        "provider": row["provider"],
-        "api_key_encrypted": row["api_key_encrypted"],
-        "key_hint": row["key_hint"],
-        "model": row["model"],
-        "is_default": bool(row["is_default"]),
-        "updated_at": row["updated_at"],
-    }
+        rows = await cursor.fetchall()
+    return [
+        {
+            "provider": row["provider"],
+            "encrypted_api_key": row["encrypted_api_key"],
+            "model_name": row["model_name"],
+            "base_url": row["base_url"],
+            "is_active": bool(row["is_active"]),
+            "updated_at": row["updated_at"],
+        }
+        for row in rows
+    ]
 
 
-async def set_default_provider(provider: str) -> bool:
-    """Mark an already-configured provider as the default. Returns False if missing."""
+async def get_provider_setting(provider: Optional[str] = None) -> Optional[dict[str, Any]]:
+    """Fetch a specific provider setting, or the active/most recently updated one."""
     async with _open_db() as conn:
-        cursor = await conn.execute(
-            "SELECT provider FROM provider_settings WHERE provider = ?",
-            (provider,),
-        )
-        if await cursor.fetchone() is None:
-            return False
-        await conn.execute("UPDATE provider_settings SET is_default = 0")
-        await conn.execute(
-            "UPDATE provider_settings SET is_default = 1, updated_at = ? WHERE provider = ?",
-            (_utc_now(), provider),
-        )
-        await conn.commit()
-    return True
-
-
-async def delete_provider_setting(provider: str) -> bool:
-    """Delete a configured provider and promote another if the default was removed."""
-    async with _open_db() as conn:
-        cursor = await conn.execute(
-            "SELECT is_default FROM provider_settings WHERE provider = ?",
-            (provider,),
-        )
-        row = await cursor.fetchone()
-        if row is None:
-            return False
-        was_default = bool(row["is_default"])
-        await conn.execute("DELETE FROM provider_settings WHERE provider = ?", (provider,))
-        if was_default:
+        if provider is not None:
             cursor = await conn.execute(
                 """
-                SELECT provider FROM provider_settings
-                ORDER BY updated_at DESC
+                SELECT provider, encrypted_api_key, model_name, base_url, is_active, updated_at
+                FROM provider_settings
+                WHERE provider = ?
+                """,
+                (provider,),
+            )
+        else:
+            cursor = await conn.execute(
+                """
+                SELECT provider, encrypted_api_key, model_name, base_url, is_active, updated_at
+                FROM provider_settings
+                ORDER BY is_active DESC, updated_at DESC
                 LIMIT 1
                 """
             )
-            replacement = await cursor.fetchone()
-            if replacement is not None:
-                await conn.execute(
-                    "UPDATE provider_settings SET is_default = 1 WHERE provider = ?",
-                    (replacement["provider"],),
-                )
-        await conn.commit()
-    return True
+        row = await cursor.fetchone()
 
-
-# ---------------------------------------------------------------------------
-# Prescriptions CRUD
-# ---------------------------------------------------------------------------
-
-
-def _extract_index_fields(data: PrescriptionData) -> dict[str, Any]:
-    diagnosis_summary = ", ".join(item.strip() for item in data.diagnosis if item.strip()) or None
+    if row is None:
+        return None
     return {
-        "patient_name": data.patient.name,
-        "doctor_name": data.doctor_clinic.doctor_name,
-        "clinic_name": data.doctor_clinic.clinic_name,
-        "prescription_date": data.prescription_date,
-        "diagnosis_summary": diagnosis_summary,
-        "medication_count": len(data.medications),
-        "needs_review_count": data.count_needs_review(),
-        "raw_transcription": data.raw_transcription,
-        "structured_json": data.model_dump_json(),
-    }
-
-
-def _row_to_record(row: aiosqlite.Row) -> dict[str, Any]:
-    payload = json.loads(row["structured_json"])
-    data = PrescriptionData.model_validate(payload)
-    return {
-        "id": row["id"],
-        "patient_name": row["patient_name"],
-        "doctor_name": row["doctor_name"],
-        "clinic_name": row["clinic_name"],
-        "prescription_date": row["prescription_date"],
-        "diagnosis_summary": row["diagnosis_summary"],
-        "medication_count": row["medication_count"],
-        "needs_review_count": row["needs_review_count"],
         "provider": row["provider"],
-        "model": row["model"],
-        "raw_transcription": row["raw_transcription"],
-        "data": data,
-        "notes": row["notes"],
-        "created_at": row["created_at"],
+        "encrypted_api_key": row["encrypted_api_key"],
+        "model_name": row["model_name"],
+        "base_url": row["base_url"],
+        "is_active": bool(row["is_active"]),
         "updated_at": row["updated_at"],
     }
 
 
-async def create_prescription(
-    *,
-    data: PrescriptionData,
-    provider: str | None = None,
-    model: str | None = None,
-    notes: str | None = None,
-) -> dict[str, Any]:
-    """Persist a validated prescription record and return the full record dict."""
-    record_id = uuid.uuid4().hex
+def _row_to_record(row: aiosqlite.Row) -> PrescriptionRecord:
+    payload = json.loads(row["payload_json"])
+    validated = PrescriptionExtractionResponse.model_validate(payload)
+    return PrescriptionRecord(
+        id=int(row["id"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        **validated.model_dump(),
+    )
+
+
+async def create_prescription(data: PrescriptionExtractionResponse) -> PrescriptionRecord:
+    """Insert a new prescription record and return it."""
     now = _utc_now()
-    fields = _extract_index_fields(data)
+    payload_json = data.model_dump_json()
     async with _open_db() as conn:
-        await conn.execute(
+        cursor = await conn.execute(
             """
             INSERT INTO prescriptions (
-                id, patient_name, doctor_name, clinic_name, prescription_date,
-                diagnosis_summary, medication_count, needs_review_count,
-                provider, model, raw_transcription, structured_json, notes,
-                created_at, updated_at
+                patient_name, visit_date, diagnosis, overall_confidence,
+                medication_count, payload_json, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                record_id,
-                fields["patient_name"],
-                fields["doctor_name"],
-                fields["clinic_name"],
-                fields["prescription_date"],
-                fields["diagnosis_summary"],
-                fields["medication_count"],
-                fields["needs_review_count"],
-                provider,
-                model,
-                fields["raw_transcription"],
-                fields["structured_json"],
-                notes,
+                data.patient.name,
+                data.patient.date,
+                data.clinical.diagnosis,
+                data.overall_confidence,
+                len(data.medications),
+                payload_json,
                 now,
                 now,
             ),
         )
         await conn.commit()
-    return {
-        "id": record_id,
-        "patient_name": fields["patient_name"],
-        "doctor_name": fields["doctor_name"],
-        "clinic_name": fields["clinic_name"],
-        "prescription_date": fields["prescription_date"],
-        "diagnosis_summary": fields["diagnosis_summary"],
-        "medication_count": fields["medication_count"],
-        "needs_review_count": fields["needs_review_count"],
-        "provider": provider,
-        "model": model,
-        "raw_transcription": fields["raw_transcription"],
-        "data": data,
-        "notes": notes,
-        "created_at": now,
-        "updated_at": now,
-    }
+        record_id = int(cursor.lastrowid)
+
+    return PrescriptionRecord(
+        id=record_id,
+        created_at=now,
+        updated_at=now,
+        **data.model_dump(),
+    )
 
 
-async def list_prescriptions(
-    *,
-    search: str | None = None,
-    limit: int = 50,
-    offset: int = 0,
-) -> tuple[list[dict[str, Any]], int]:
-    """List saved prescription summaries with optional text search and pagination."""
-    params: list[Any] = []
-    where_clause = ""
-    if search and search.strip():
-        like = f"%{search.strip()}%"
-        where_clause = """
-            WHERE (
-                COALESCE(patient_name, '') LIKE ?
-                OR COALESCE(doctor_name, '') LIKE ?
-                OR COALESCE(clinic_name, '') LIKE ?
-                OR COALESCE(diagnosis_summary, '') LIKE ?
-                OR raw_transcription LIKE ?
-            )
-        """
-        params.extend([like, like, like, like, like])
-
+async def list_prescriptions() -> list[PrescriptionSummary]:
+    """List saved prescription summaries ordered by updated_at DESC, id DESC."""
     async with _open_db() as conn:
-        count_cursor = await conn.execute(
-            f"SELECT COUNT(*) AS cnt FROM prescriptions {where_clause}",
-            params,
-        )
-        count_row = await count_cursor.fetchone()
-        total = int(count_row["cnt"]) if count_row else 0
-
-        list_params = [*params, limit, offset]
         cursor = await conn.execute(
-            f"""
+            """
             SELECT
-                id, patient_name, doctor_name, clinic_name, prescription_date,
-                diagnosis_summary, medication_count, needs_review_count,
-                provider, model, created_at, updated_at
+                id, patient_name, visit_date, diagnosis, overall_confidence,
+                medication_count, created_at, updated_at
             FROM prescriptions
-            {where_clause}
-            ORDER BY created_at DESC
-            LIMIT ? OFFSET ?
-            """,
-            list_params,
+            ORDER BY updated_at DESC, id DESC
+            """
         )
         rows = await cursor.fetchall()
 
-    items = [
-        {
-            "id": row["id"],
-            "patient_name": row["patient_name"],
-            "doctor_name": row["doctor_name"],
-            "clinic_name": row["clinic_name"],
-            "prescription_date": row["prescription_date"],
-            "diagnosis_summary": row["diagnosis_summary"],
-            "medication_count": row["medication_count"],
-            "needs_review_count": row["needs_review_count"],
-            "provider": row["provider"],
-            "model": row["model"],
-            "created_at": row["created_at"],
-            "updated_at": row["updated_at"],
-        }
+    return [
+        PrescriptionSummary(
+            id=int(row["id"]),
+            patient_name=row["patient_name"],
+            visit_date=row["visit_date"],
+            diagnosis=row["diagnosis"],
+            overall_confidence=row["overall_confidence"],
+            medication_count=int(row["medication_count"]),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
         for row in rows
     ]
-    return items, total
 
 
-async def get_prescription(prescription_id: str) -> dict[str, Any] | None:
-    """Fetch a single saved prescription record by ID."""
+async def get_prescription(prescription_id: int) -> Optional[PrescriptionRecord]:
+    """Fetch a single prescription record by integer ID."""
     async with _open_db() as conn:
         cursor = await conn.execute(
             "SELECT * FROM prescriptions WHERE id = ?",
@@ -434,77 +264,56 @@ async def get_prescription(prescription_id: str) -> dict[str, Any] | None:
 
 
 async def update_prescription(
-    prescription_id: str,
-    *,
-    data: PrescriptionData,
-    notes: str | None = None,
-) -> dict[str, Any] | None:
-    """Update structured prescription data and notes. Returns None if not found."""
+    prescription_id: int,
+    data: PrescriptionExtractionResponse,
+) -> Optional[PrescriptionRecord]:
+    """Update an existing prescription record by ID, or return None if missing."""
     now = _utc_now()
-    fields = _extract_index_fields(data)
+    payload_json = data.model_dump_json()
     async with _open_db() as conn:
         cursor = await conn.execute(
-            "SELECT provider, model, created_at, notes FROM prescriptions WHERE id = ?",
+            "SELECT created_at FROM prescriptions WHERE id = ?",
             (prescription_id,),
         )
         existing = await cursor.fetchone()
         if existing is None:
             return None
-        updated_notes = existing["notes"] if notes is None else notes
+
         await conn.execute(
             """
             UPDATE prescriptions SET
                 patient_name = ?,
-                doctor_name = ?,
-                clinic_name = ?,
-                prescription_date = ?,
-                diagnosis_summary = ?,
+                visit_date = ?,
+                diagnosis = ?,
+                overall_confidence = ?,
                 medication_count = ?,
-                needs_review_count = ?,
-                raw_transcription = ?,
-                structured_json = ?,
-                notes = ?,
+                payload_json = ?,
                 updated_at = ?
             WHERE id = ?
             """,
             (
-                fields["patient_name"],
-                fields["doctor_name"],
-                fields["clinic_name"],
-                fields["prescription_date"],
-                fields["diagnosis_summary"],
-                fields["medication_count"],
-                fields["needs_review_count"],
-                fields["raw_transcription"],
-                fields["structured_json"],
-                updated_notes,
+                data.patient.name,
+                data.patient.date,
+                data.clinical.diagnosis,
+                data.overall_confidence,
+                len(data.medications),
+                payload_json,
                 now,
                 prescription_id,
             ),
         )
         await conn.commit()
 
-    return {
-        "id": prescription_id,
-        "patient_name": fields["patient_name"],
-        "doctor_name": fields["doctor_name"],
-        "clinic_name": fields["clinic_name"],
-        "prescription_date": fields["prescription_date"],
-        "diagnosis_summary": fields["diagnosis_summary"],
-        "medication_count": fields["medication_count"],
-        "needs_review_count": fields["needs_review_count"],
-        "provider": existing["provider"],
-        "model": existing["model"],
-        "raw_transcription": fields["raw_transcription"],
-        "data": data,
-        "notes": updated_notes,
-        "created_at": existing["created_at"],
-        "updated_at": now,
-    }
+    return PrescriptionRecord(
+        id=prescription_id,
+        created_at=existing["created_at"],
+        updated_at=now,
+        **data.model_dump(),
+    )
 
 
-async def delete_prescription(prescription_id: str) -> bool:
-    """Delete a saved prescription record by ID."""
+async def delete_prescription(prescription_id: int) -> bool:
+    """Delete a prescription record by ID."""
     async with _open_db() as conn:
         cursor = await conn.execute(
             "DELETE FROM prescriptions WHERE id = ?",

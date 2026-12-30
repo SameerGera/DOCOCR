@@ -1,240 +1,107 @@
-"""Pydantic v2 schemas for Vision LLM output validation and REST API contracts."""
+"""Pydantic v2 schemas matching the finalized prescription scanner contract."""
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, Field
 
-ProviderName = Literal["gemini", "openai", "anthropic", "openrouter"]
+ProviderType = Literal["gemini", "openai", "anthropic", "openrouter"]
 ConfidenceLevel = Literal["high", "medium", "low"]
 
 
-class DoctorClinicInfo(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    doctor_name: str | None = None
-    qualifications: str | None = None
-    registration_number: str | None = None
-    clinic_name: str | None = None
-    address: str | None = None
-    phone: str | None = None
-    needs_review: bool = False
+class DoctorInfo(BaseModel):
+    doctor_name: Optional[str] = None
+    clinic_name: Optional[str] = None
+    registration_no: Optional[str] = None
 
 
 class PatientInfo(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    name: str | None = None
-    age: str | None = None
-    sex: str | None = None
-    weight: str | None = None
-    phone: str | None = None
-    patient_id: str | None = None
-    needs_review: bool = False
+    name: Optional[str] = None
+    age_sex: Optional[str] = None
+    date: Optional[str] = None
 
 
-class VitalsInfo(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    blood_pressure: str | None = None
-    pulse: str | None = None
-    temperature: str | None = None
-    spo2: str | None = None
-    respiratory_rate: str | None = None
-    weight: str | None = None
-    rbs: str | None = None
-    other: str | None = None
-    needs_review: bool = False
+class ClinicalInfo(BaseModel):
+    vitals_and_complaints: str = ""
+    diagnosis: str = ""
 
 
 class MedicationItem(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
+    form: Optional[str] = None
     name: str
-    form: str | None = None
-    strength: str | None = None
-    dosage: str | None = None
-    frequency_expanded: str | None = None
-    timing: str | None = None
-    duration: str | None = None
-    route: str | None = None
-    instructions: str | None = None
-    raw_text: str | None = None
+    generic_composition: Optional[str] = None
+    strength: Optional[str] = None
+    dosage_pattern: Optional[str] = None
+    frequency: Optional[str] = None
+    timing: Optional[str] = None
+    duration: Optional[str] = None
+    instructions: Optional[str] = None
     confidence: ConfidenceLevel = "medium"
     needs_review: bool = False
-    review_reason: str | None = None
-
-    @field_validator("name")
-    @classmethod
-    def _strip_name(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("Medication name must not be empty.")
-        return cleaned
+    uncertainty_note: Optional[str] = None
 
 
-class PrescriptionData(BaseModel):
-    """Structured output returned by Vision LLMs and stored in SQLite."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    raw_transcription: str
-    prescription_date: str | None = None
-    doctor_clinic: DoctorClinicInfo = Field(default_factory=DoctorClinicInfo)
-    patient: PatientInfo = Field(default_factory=PatientInfo)
-    chief_complaints: list[str] = Field(default_factory=list)
-    vitals: VitalsInfo = Field(default_factory=VitalsInfo)
-    clinical_notes: str | None = None
-    diagnosis: list[str] = Field(default_factory=list)
-    medications: list[MedicationItem] = Field(default_factory=list)
-    investigations: list[str] = Field(default_factory=list)
-    advice: list[str] = Field(default_factory=list)
-    follow_up: str | None = None
+class PrescriptionExtractionResponse(BaseModel):
+    raw_transcription: str = ""
     overall_confidence: ConfidenceLevel = "medium"
-    needs_review: bool = False
-    review_notes: list[str] = Field(default_factory=list)
-
-    @field_validator("raw_transcription")
-    @classmethod
-    def _validate_raw_transcription(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("raw_transcription must be a non-empty transcription of the page.")
-        return cleaned
-
-    def count_needs_review(self) -> int:
-        """Count distinct sections and medication rows flagged for human review."""
-        count = 0
-        if self.doctor_clinic.needs_review:
-            count += 1
-        if self.patient.needs_review:
-            count += 1
-        if self.vitals.needs_review:
-            count += 1
-        count += sum(1 for med in self.medications if med.needs_review)
-        if count == 0 and self.needs_review:
-            count = 1
-        return count
+    doctor_info: DoctorInfo = Field(default_factory=DoctorInfo)
+    patient: PatientInfo = Field(default_factory=PatientInfo)
+    clinical: ClinicalInfo = Field(default_factory=ClinicalInfo)
+    medications: list[MedicationItem] = Field(default_factory=list)
+    investigations_ordered: list[str] = Field(default_factory=list)
+    advice_and_followup: str = ""
+    unclear_or_missed_notes: list[str] = Field(default_factory=list)
 
 
-# ---------------------------------------------------------------------------
-# Health & Settings API schemas
-# ---------------------------------------------------------------------------
-
-
-class HealthResponse(BaseModel):
-    status: Literal["ok"] = "ok"
-    version: str
-
-
-class ProviderSettingUpsert(BaseModel):
-    api_key: str = Field(..., min_length=8, max_length=512)
-    model: str | None = Field(default=None, max_length=128)
-    is_default: bool = True
-
-    @field_validator("api_key")
-    @classmethod
-    def _strip_api_key(cls, value: str) -> str:
-        cleaned = value.strip()
-        if len(cleaned) < 8:
-            raise ValueError("API key must be at least 8 characters long.")
-        return cleaned
-
-    @field_validator("model")
-    @classmethod
-    def _strip_model(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        return cleaned or None
-
-
-class ProviderSettingPublic(BaseModel):
-    provider: ProviderName
-    configured: bool
-    key_hint: str | None = None
-    model: str
-    is_default: bool = False
-    updated_at: str | None = None
-
-
-class SettingsResponse(BaseModel):
-    providers: list[ProviderSettingPublic]
-    default_provider: ProviderName | None = None
-
-
-class DefaultProviderRequest(BaseModel):
-    provider: ProviderName
-
-
-class TestConnectionResponse(BaseModel):
-    ok: bool
-    provider: ProviderName
-    model: str
-    message: str
-
-
-# ---------------------------------------------------------------------------
-# Prescriptions API schemas
-# ---------------------------------------------------------------------------
-
-
-class ImageMetadata(BaseModel):
-    original_format: str
-    original_width: int
-    original_height: int
-    processed_width: int
-    processed_height: int
-    mime_type: str
-    processed_bytes: int
-
-
-class PrescriptionCreate(BaseModel):
-    data: PrescriptionData
-    provider: ProviderName | None = None
-    model: str | None = None
-    notes: str | None = Field(default=None, max_length=4000)
-
-
-class PrescriptionUpdate(BaseModel):
-    data: PrescriptionData
-    notes: str | None = Field(default=None, max_length=4000)
-
-
-class PrescriptionSummary(BaseModel):
-    id: str
-    patient_name: str | None = None
-    doctor_name: str | None = None
-    clinic_name: str | None = None
-    prescription_date: str | None = None
-    diagnosis_summary: str | None = None
-    medication_count: int
-    needs_review_count: int
-    provider: str | None = None
-    model: str | None = None
+class PrescriptionRecord(PrescriptionExtractionResponse):
+    id: int
     created_at: str
     updated_at: str
 
 
-class PrescriptionRecord(PrescriptionSummary):
-    raw_transcription: str
-    data: PrescriptionData
-    notes: str | None = None
+class PrescriptionSummary(BaseModel):
+    id: int
+    patient_name: Optional[str] = None
+    visit_date: Optional[str] = None
+    diagnosis: str = ""
+    overall_confidence: ConfidenceLevel
+    medication_count: int
+    created_at: str
+    updated_at: str
 
 
-class PrescriptionListResponse(BaseModel):
-    items: list[PrescriptionSummary]
-    total: int
-    limit: int
-    offset: int
+class SaveApiKeyRequest(BaseModel):
+    provider: ProviderType
+    api_key: str = Field(..., min_length=4)
+    model_name: Optional[str] = None
+    base_url: Optional[str] = None
+    set_active: bool = True
 
 
-class ScanResponse(BaseModel):
-    data: PrescriptionData
-    provider: ProviderName
-    model: str
-    auth_source: Literal["header", "vault"]
-    image_metadata: ImageMetadata
-    needs_review_count: int
-    saved_record: PrescriptionRecord | None = None
+class MaskedProviderSetting(BaseModel):
+    provider: ProviderType
+    model_name: str
+    base_url: Optional[str] = None
+    masked_key: str
+    is_active: bool
+    updated_at: str
+
+
+class SettingsListResponse(BaseModel):
+    active_provider: Optional[ProviderType] = None
+    providers: list[MaskedProviderSetting]
+
+
+class TestApiKeyRequest(BaseModel):
+    provider: ProviderType
+    api_key: Optional[str] = None
+    model_name: Optional[str] = None
+    base_url: Optional[str] = None
+
+
+class TestApiKeyResponse(BaseModel):
+    ok: bool
+    provider: ProviderType
+    model_name: str
+    message: str
