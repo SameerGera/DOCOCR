@@ -109,6 +109,7 @@ interface ToastState {
   id: number;
   kind: ToastKind;
   message: string;
+  onRetry?: () => void;
 }
 
 interface OcrBaseline {
@@ -172,13 +173,10 @@ function formatApiErrorMessage(err: unknown): string {
       case 503:
         return (
           err.message ||
-          'Model is temporarily overloaded (503). Retry in a few seconds or switch model.'
+          'Provider is temporarily overloaded (503). Tap Retry in a few seconds.'
         );
       case 504:
-        return (
-          err.message ||
-          'LLM provider timed out (504). Switch to Fast mode or try a faster Flash model.'
-        );
+        return err.message || 'LLM provider timed out (504). Tap Retry in a moment.';
       default:
         return err.message;
     }
@@ -290,16 +288,16 @@ export default function App() {
   const dragDepthRef = useRef(0);
   const isScanningRef = useRef(false);
 
-  const showToast = useCallback((kind: ToastKind, message: string) => {
+  const showToast = useCallback((kind: ToastKind, message: string, onRetry?: () => void) => {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
     setToastDragX(0);
-    setToast({ id: Date.now(), kind, message });
+    setToast({ id: Date.now(), kind, message, onRetry });
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;
-    }, 5500);
+    }, onRetry ? 12000 : 5500);
   }, []);
 
   const dismissToast = useCallback(() => {
@@ -920,13 +918,23 @@ export default function App() {
           showToast('success', `Prescription extracted successfully${autoFixNote}.`);
         }
       } catch (err) {
-        showToast('error', formatApiErrorMessage(err));
+        const retryable = err instanceof ApiError && (err.status === 503 || err.status === 504);
+        showToast(
+          'error',
+          formatApiErrorMessage(err),
+          retryable
+            ? () => {
+                dismissToast();
+                void runExtraction(file, activeMode);
+              }
+            : undefined
+        );
       } finally {
         isScanningRef.current = false;
         setIsScanning(false);
       }
     },
-    [provider, modelName, baseUrl, readMode, showToast, syncedTodayStr, skipSundays]
+    [provider, modelName, baseUrl, readMode, showToast, dismissToast, syncedTodayStr, skipSundays]
   );
 
   const handleRescanRotated = useCallback(
@@ -1916,9 +1924,21 @@ export default function App() {
               ) : (
                 <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
               )}
-              <span className="min-w-0 flex-1 break-words text-xs font-medium leading-relaxed">
-                {toast.message}
-              </span>
+              <div className="min-w-0 flex-1 space-y-2">
+                <span className="block break-words text-xs font-medium leading-relaxed">
+                  {toast.message}
+                </span>
+                {toast.onRetry && (
+                  <button
+                    type="button"
+                    onClick={toast.onRetry}
+                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1 text-xs font-bold text-white shadow-xs transition hover:bg-red-700 dark:bg-red-500 dark:hover:bg-red-600"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Retry</span>
+                  </button>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={dismissToast}

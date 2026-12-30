@@ -196,7 +196,11 @@ def _decode_turso_cell(cell: dict[str, Any]) -> Any:
     return cell.get("value")
 
 
-async def _turso_pipeline(statements: list[tuple[str, list[Any]]]) -> list[dict[str, Any]]:
+async def _turso_pipeline(
+    statements: list[tuple[str, list[Any]]],
+    *,
+    ignore_error_substrings: tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
     """Execute one or more SQL statements against Turso Hrana HTTP /v2/pipeline."""
     url = _normalize_turso_pipeline_url(get_turso_url())
     token = get_turso_auth_token()
@@ -228,6 +232,14 @@ async def _turso_pipeline(statements: list[tuple[str, list[Any]]]) -> list[dict[
         if item.get("type") == "error":
             err = item.get("error") or {}
             message = err.get("message") if isinstance(err, dict) else str(err)
+            lower_msg = (message or "").lower()
+            if ignore_error_substrings and any(
+                sub in lower_msg for sub in ignore_error_substrings
+            ):
+                executed.append(
+                    {"rows": [], "affected_row_count": 0, "last_insert_rowid": None}
+                )
+                continue
             raise RuntimeError(message or "Turso pipeline execution error")
 
         resp_payload = item.get("response") or {}
@@ -289,25 +301,19 @@ async def _create_tables() -> None:
                 (_CREATE_PRESCRIPTIONS_SQL, []),
                 (_CREATE_USER_OCR_CORRECTIONS_SQL, []),
                 (_CREATE_USER_PRINT_SETTINGS_SQL, []),
-            ]
-        )
-        for alter_sql in (
-            _ALTER_ADD_PHONE_SQL,
-            _ALTER_ADD_USER_ID_SQL,
-            _ALTER_ADD_COMPACT_PAD_LAYOUT_SQL,
-        ):
-            try:
-                await _turso_pipeline([(alter_sql, [])])
-            except Exception:
-                # Column already exists on migrated databases.
-                pass
-        await _turso_pipeline(
-            [
                 (_CREATE_PHONE_INDEX_SQL, []),
                 (_CREATE_USER_UPDATED_INDEX_SQL, []),
                 (_CREATE_USER_PHONE_INDEX_SQL, []),
                 (_CREATE_OCR_CORRECTIONS_INDEX_SQL, []),
             ]
+        )
+        await _turso_pipeline(
+            [
+                (_ALTER_ADD_PHONE_SQL, []),
+                (_ALTER_ADD_USER_ID_SQL, []),
+                (_ALTER_ADD_COMPACT_PAD_LAYOUT_SQL, []),
+            ],
+            ignore_error_substrings=("duplicate column",),
         )
         return
 

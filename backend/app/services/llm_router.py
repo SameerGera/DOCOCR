@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import random
 import re
+import time
 from typing import Any, Optional
 
 import httpx
 from pydantic import ValidationError
 
+from app.config import is_vercel
 from app.schemas import PrescriptionExtractionResponse
 from app.security import redact_secret, validate_base_url
 from app.services.prompts import (
@@ -16,6 +21,54 @@ from app.services.prompts import (
     USER_PROMPT,
     build_system_prompt,
 )
+
+logger = logging.getLogger(__name__)
+
+# Process-local compatibility cache so models that reject optional Gemini params
+# with HTTP 400 don't burn an extra round-trip on subsequent scans in the warm worker.
+_MODEL_FEATURE_FLAGS: dict[str, set[str]] = {}
+
+_503_RETRY_BACKOFFS: tuple[tuple[float, float, float], ...] = (
+    (1.2, 0.1, 0.4),
+    (2.5, 0.1, 0.5),
+)
+_503_RETRY_BUDGET_SECONDS = 42.0
+
+_UNSUPPORTED_GEMINI_SCHEMA_KEYS = frozenset(
+    {
+        "additionalProperties",
+        "default",
+        "minLength",
+        "maxLength",
+        "minimum",
+        "maximum",
+        "$schema",
+        "title",
+    }
+)
+
+
+def reset_model_feature_flags() -> None:
+    """Clear the warm-worker Gemini feature compatibility cache (used by tests)."""
+    _MODEL_FEATURE_FLAGS.clear()
+
+
+def _sanitize_gemini_schema(node: Any) -> Any:
+    """Recursively strip JSON Schema keywords rejected by Gemini's schema parser."""
+    if isinstance(node, list):
+        return [_sanitize_gemini_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    cleaned: dict[str, Any] = {}
+    for key, value in node.items():
+        if key in _UNSUPPORTED_GEMINI_SCHEMA_KEYS:
+            continue
+        if key == "type" and isinstance(value, list):
+            non_null = [t for t in value if isinstance(t, str) and t.lower() != "null"]
+            cleaned[key] = non_null[0] if non_null else "string"
+            continue
+        cleaned[key] = _sanitize_gemini_schema(value)
+    return cleaned
 
 DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini-2.5-flash",
@@ -256,7 +309,7 @@ def _raise_for_status(
     if code == 503:
         raise LLMProviderError(
             503,
-            f"Provider is temporarily overloaded (503) on {model_label}. Retry in a few seconds or switch model.",
+            f"Provider is temporarily overloaded (503) on {model_label}. Tap Retry in a few seconds.",
             secret=api_key,
         )
     if code in (400, 404):
@@ -340,24 +393,29 @@ def _build_gemini_generation_config(
     read_mode: str,
     json_mode: bool,
 ) -> dict[str, Any]:
+    lower = model.lower()
+    flags = _MODEL_FEATURE_FLAGS.get(lower, set())
     config: dict[str, Any] = {
-        "maxOutputTokens": 3072 if read_mode == "fast" else 6144,
+        "maxOutputTokens": 8192 if read_mode == "fast" else 16384,
     }
     if json_mode:
         config["responseMimeType"] = "application/json"
-        config["responseJsonSchema"] = _GEMINI_PRESCRIPTION_JSON_SCHEMA
+        if "no_response_json_schema" not in flags:
+            config["responseJsonSchema"] = _sanitize_gemini_schema(
+                _GEMINI_PRESCRIPTION_JSON_SCHEMA
+            )
 
-    lower = model.lower()
-    if read_mode == "fast":
-        if "gemini-3" in lower:
-            config["thinkingConfig"] = {"thinkingLevel": "low"}
-        elif "2.5-flash" in lower or "flash-latest" in lower:
-            config["thinkingConfig"] = {"thinkingBudget": 512}
-        elif "2.5-pro" in lower:
-            config["thinkingConfig"] = {"thinkingBudget": 256}
-    else:
-        if "gemini-3" in lower:
-            config["thinkingConfig"] = {"thinkingLevel": "high"}
+    if "no_thinking_config" not in flags:
+        if read_mode == "fast":
+            if "gemini-3" in lower:
+                config["thinkingConfig"] = {"thinkingLevel": "low"}
+            elif "2.5-flash" in lower or "flash-latest" in lower:
+                config["thinkingConfig"] = {"thinkingBudget": 512}
+            elif "2.5-pro" in lower:
+                config["thinkingConfig"] = {"thinkingBudget": 256}
+        else:
+            if "gemini-3" in lower:
+                config["thinkingConfig"] = {"thinkingLevel": "high"}
     return config
 
 
@@ -374,6 +432,7 @@ async def _call_gemini_stream(
         "Content-Type": "application/json",
     }
 
+    model_key = model.lower()
     gen_config = body.get("generationConfig")
     # Allow fallback: strip unsupported responseJsonSchema, or step down/strip thinkingConfig.
     for _attempt in range(4):
@@ -381,12 +440,19 @@ async def _call_gemini_stream(
             if not response.is_success:
                 raw_err = (await response.aread()).decode("utf-8", errors="replace")
                 parsed_err = _extract_error_message_from_text(raw_err)
+                short_reason = " ".join(redact_secret(parsed_err, api_key).split())[:180]
                 if (
                     response.status_code == 400
                     and isinstance(gen_config, dict)
                     and "responseJsonSchema" in gen_config
                     and _is_schema_param_error(parsed_err)
                 ):
+                    logger.warning(
+                        "gemini_400_retry model=%s reason=%s", model, short_reason
+                    )
+                    _MODEL_FEATURE_FLAGS.setdefault(model_key, set()).add(
+                        "no_response_json_schema"
+                    )
                     gen_config.pop("responseJsonSchema", None)
                     continue
                 if (
@@ -395,10 +461,16 @@ async def _call_gemini_stream(
                     and "thinkingConfig" in gen_config
                     and _is_thinking_param_error(parsed_err)
                 ):
+                    logger.warning(
+                        "gemini_400_retry model=%s reason=%s", model, short_reason
+                    )
                     current_tc = gen_config["thinkingConfig"]
                     if isinstance(current_tc, dict) and current_tc.get("thinkingLevel") == "minimal":
                         gen_config["thinkingConfig"] = {"thinkingLevel": "low"}
                         continue
+                    _MODEL_FEATURE_FLAGS.setdefault(model_key, set()).add(
+                        "no_thinking_config"
+                    )
                     gen_config.pop("thinkingConfig", None)
                     continue
                 _raise_for_status(response, api_key, model=model, error_text=parsed_err)
@@ -445,124 +517,173 @@ async def _invoke_provider(
 ) -> str:
     normalized = provider.strip().lower()
     mode = _normalize_read_mode(read_mode)
-    effective_read_timeout = read_timeout if read_timeout is not None else (45.0 if mode == "fast" else 85.0)
-    timeout = httpx.Timeout(connect=10.0, read=effective_read_timeout, write=15.0, pool=10.0)
-    max_tokens = 3072 if mode == "fast" else 6144
+    on_vercel = is_vercel()
+    if read_timeout is not None:
+        effective_read_timeout = read_timeout
+    elif on_vercel:
+        effective_read_timeout = 50.0 if mode == "fast" else 55.0
+    else:
+        effective_read_timeout = 60.0 if mode == "fast" else 115.0
 
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            if normalized == "gemini":
-                user_parts: list[dict[str, Any]] = [{"text": user_text}]
-                if image_b64 and mime_type:
-                    user_parts.append(
-                        {"inlineData": {"mimeType": mime_type, "data": image_b64}}
-                    )
-                body: dict[str, Any] = {
-                    "systemInstruction": {"parts": [{"text": system_prompt}]},
-                    "contents": [{"role": "user", "parts": user_parts}],
-                    "generationConfig": _build_gemini_generation_config(
+    timeout = httpx.Timeout(
+        connect=10.0 if on_vercel else 15.0,
+        read=effective_read_timeout,
+        write=15.0 if on_vercel else 20.0,
+        pool=10.0 if on_vercel else 15.0,
+    )
+    max_tokens = 8192 if mode == "fast" else 16384
+    started_at = time.monotonic()
+
+    for retry_attempt in range(len(_503_RETRY_BACKOFFS) + 1):
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                if normalized == "gemini":
+                    user_parts: list[dict[str, Any]] = [{"text": user_text}]
+                    if image_b64 and mime_type:
+                        user_parts.append(
+                            {"inlineData": {"mimeType": mime_type, "data": image_b64}}
+                        )
+                    body: dict[str, Any] = {
+                        "systemInstruction": {"parts": [{"text": system_prompt}]},
+                        "contents": [{"role": "user", "parts": user_parts}],
+                        "generationConfig": _build_gemini_generation_config(
+                            model=model,
+                            read_mode=mode,
+                            json_mode=json_mode,
+                        ),
+                    }
+                    return await _call_gemini_stream(
+                        client,
+                        api_key=api_key,
                         model=model,
-                        read_mode=mode,
-                        json_mode=json_mode,
-                    ),
-                }
-                return await _call_gemini_stream(
-                    client,
-                    api_key=api_key,
-                    model=model,
-                    body=body,
-                )
-
-            if normalized in ("openai", "openrouter"):
-                validated_base = None
-                if base_url:
-                    try:
-                        validated_base = validate_base_url(base_url)
-                    except ValueError as exc:
-                        raise LLMProviderError(400, str(exc), secret=api_key) from exc
-                resolved_base = validated_base or (
-                    OPENROUTER_DEFAULT_BASE_URL if normalized == "openrouter" else OPENAI_DEFAULT_BASE_URL
-                )
-                url = f"{resolved_base}/chat/completions"
-                headers = {
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                }
-                if image_b64 and mime_type:
-                    user_content: Any = [
-                        {"type": "text", "text": user_text},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:{mime_type};base64,{image_b64}"},
-                        },
-                    ]
-                else:
-                    user_content = user_text
-                body = {
-                    "model": model,
-                    "max_tokens": max_tokens,
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_content},
-                    ],
-                }
-                if json_mode:
-                    body["response_format"] = {"type": "json_object"}
-                response = await client.post(url, headers=headers, json=body)
-                _raise_for_status(response, api_key, model=model)
-                return _extract_openai_text(response.json())
-
-            if normalized == "anthropic":
-                url = "https://api.anthropic.com/v1/messages"
-                headers = {
-                    "x-api-key": api_key,
-                    "anthropic-version": ANTHROPIC_VERSION,
-                    "Content-Type": "application/json",
-                }
-                content_blocks: list[dict[str, Any]] = []
-                if image_b64 and mime_type:
-                    content_blocks.append(
-                        {
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": mime_type,
-                                "data": image_b64,
-                            },
-                        }
+                        body=body,
                     )
-                content_blocks.append({"type": "text", "text": user_text})
-                body = {
-                    "model": model,
-                    "max_tokens": max_tokens,
-                    "system": system_prompt,
-                    "messages": [{"role": "user", "content": content_blocks}],
-                }
-                response = await client.post(url, headers=headers, json=body)
-                _raise_for_status(response, api_key, model=model)
-                return _extract_anthropic_text(response.json())
 
-            raise LLMProviderError(400, f"Unsupported provider '{provider}'", secret=api_key)
-    except LLMProviderError:
-        raise
-    except httpx.TimeoutException as exc:
-        raise LLMProviderError(
-            504,
-            f"LLM provider timed out waiting for {model} ({mode} mode). Switch to Fast mode or try gemini-2.5-flash.",
-            secret=api_key,
-        ) from exc
-    except httpx.HTTPError as exc:
-        raise LLMProviderError(
-            502,
-            f"Network error reaching {normalized} ({type(exc).__name__})",
-            secret=api_key,
-        ) from exc
-    except ValueError as exc:
-        raise LLMProviderError(
-            502,
-            f"Invalid JSON envelope from provider: {exc}",
-            secret=api_key,
-        ) from exc
+                if normalized in ("openai", "openrouter"):
+                    validated_base = None
+                    if base_url:
+                        try:
+                            validated_base = validate_base_url(base_url)
+                        except ValueError as exc:
+                            raise LLMProviderError(400, str(exc), secret=api_key) from exc
+                    resolved_base = validated_base or (
+                        OPENROUTER_DEFAULT_BASE_URL if normalized == "openrouter" else OPENAI_DEFAULT_BASE_URL
+                    )
+                    url = f"{resolved_base}/chat/completions"
+                    headers = {
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    }
+                    if image_b64 and mime_type:
+                        user_content: Any = [
+                            {"type": "text", "text": user_text},
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:{mime_type};base64,{image_b64}"},
+                            },
+                        ]
+                    else:
+                        user_content = user_text
+                    body = {
+                        "model": model,
+                        "max_tokens": max_tokens,
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_content},
+                        ],
+                    }
+                    if json_mode:
+                        body["response_format"] = {"type": "json_object"}
+                    response = await client.post(url, headers=headers, json=body)
+                    _raise_for_status(response, api_key, model=model)
+                    return _extract_openai_text(response.json())
+
+                if normalized == "anthropic":
+                    url = "https://api.anthropic.com/v1/messages"
+                    headers = {
+                        "x-api-key": api_key,
+                        "anthropic-version": ANTHROPIC_VERSION,
+                        "Content-Type": "application/json",
+                    }
+                    content_blocks: list[dict[str, Any]] = []
+                    if image_b64 and mime_type:
+                        content_blocks.append(
+                            {
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": mime_type,
+                                    "data": image_b64,
+                                },
+                            }
+                        )
+                    content_blocks.append({"type": "text", "text": user_text})
+                    body = {
+                        "model": model,
+                        "max_tokens": max_tokens,
+                        "system": system_prompt,
+                        "messages": [{"role": "user", "content": content_blocks}],
+                    }
+                    response = await client.post(url, headers=headers, json=body)
+                    _raise_for_status(response, api_key, model=model)
+                    return _extract_anthropic_text(response.json())
+
+                raise LLMProviderError(400, f"Unsupported provider '{provider}'", secret=api_key)
+        except LLMProviderError as exc:
+            if exc.status_code == 503:
+                elapsed = time.monotonic() - started_at
+                if (
+                    retry_attempt < len(_503_RETRY_BACKOFFS)
+                    and elapsed < _503_RETRY_BUDGET_SECONDS
+                ):
+                    base_delay, jitter_min, jitter_max = _503_RETRY_BACKOFFS[retry_attempt]
+                    delay = base_delay + random.uniform(jitter_min, jitter_max)
+                    logger.warning(
+                        "llm_503_retry provider=%s model=%s attempt=%d delay=%.2fs elapsed=%.2fs",
+                        normalized,
+                        model,
+                        retry_attempt + 1,
+                        delay,
+                        elapsed,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                raise LLMProviderError(
+                    503,
+                    f"Provider is temporarily overloaded (503) on {model}. Tap Retry in a few seconds.",
+                    secret=api_key,
+                ) from exc
+            raise
+        except httpx.TimeoutException as exc:
+            if mode == "deep":
+                timeout_msg = (
+                    f"LLM provider timed out waiting for {model} (deep mode). "
+                    "Tap Retry or switch to Fast mode."
+                )
+            else:
+                timeout_msg = (
+                    f"LLM provider timed out waiting for {model} (fast mode). "
+                    "Tap Retry — Google's servers are responding slowly right now."
+                )
+            raise LLMProviderError(504, timeout_msg, secret=api_key) from exc
+        except httpx.HTTPError as exc:
+            raise LLMProviderError(
+                502,
+                f"Network error reaching {normalized} ({type(exc).__name__})",
+                secret=api_key,
+            ) from exc
+        except ValueError as exc:
+            raise LLMProviderError(
+                502,
+                f"Invalid JSON envelope from provider: {exc}",
+                secret=api_key,
+            ) from exc
+
+    raise LLMProviderError(
+        503,
+        f"Provider is temporarily overloaded (503) on {model}. Tap Retry in a few seconds.",
+        secret=api_key,
+    )
 
 
 def _parse_prescription(raw_text: str) -> PrescriptionExtractionResponse:
@@ -617,7 +738,7 @@ async def extract_prescription_with_meta(
             mime_type=None,
             json_mode=True,
             read_mode="fast",
-            read_timeout=20.0,
+            read_timeout=20.0 if is_vercel() else 35.0,
         )
         try:
             return _parse_prescription(repaired_output), True

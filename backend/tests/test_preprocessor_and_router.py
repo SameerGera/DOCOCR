@@ -11,8 +11,17 @@ import pytest
 from PIL import Image, ImageDraw
 
 from app.schemas import PrescriptionExtractionResponse
-from app.services.llm_router import LLMProviderError, extract_prescription
+from app.services.llm_router import (
+    LLMProviderError,
+    extract_prescription,
+    reset_model_feature_flags,
+)
 from app.services.preprocessor import ImageValidationError, preprocess_image
+
+
+@pytest.fixture(autouse=True)
+def _reset_llm_model_cache() -> None:
+    reset_model_feature_flags()
 
 
 def _opd_fixture() -> dict[str, Any]:
@@ -468,7 +477,7 @@ async def test_gemini_fast_mode_thinking_config_and_no_raw_transcription_prompt(
 
     cfg_25 = captured_bodies[0]["generationConfig"]
     assert cfg_25["thinkingConfig"] == {"thinkingBudget": 512}
-    assert cfg_25["maxOutputTokens"] == 3072
+    assert cfg_25["maxOutputTokens"] == 8192
     assert "responseJsonSchema" in cfg_25
     sys_text = captured_bodies[0]["systemInstruction"]["parts"][0]["text"]
     assert "raw_transcription" in sys_text
@@ -476,6 +485,16 @@ async def test_gemini_fast_mode_thinking_config_and_no_raw_transcription_prompt(
     cfg_38 = captured_bodies[1]["generationConfig"]
     assert cfg_38["thinkingConfig"] == {"thinkingLevel": "low"}
     assert "responseJsonSchema" in cfg_38
+
+    await extract_prescription(
+        image_b64="ZmFrZQ==",
+        mime_type="image/jpeg",
+        provider="gemini",
+        api_key="AIzaSyFastTestKey",
+        model="gemini-3.8-flash",
+        read_mode="deep",
+    )
+    assert captured_bodies[2]["generationConfig"]["maxOutputTokens"] == 16384
 
 
 @pytest.mark.asyncio
@@ -548,23 +567,77 @@ async def test_timeout_raises_504(monkeypatch: pytest.MonkeyPatch) -> None:
         raise httpx.ReadTimeout("timed out")
 
     _install_mock_httpx(monkeypatch, timeout_handler)
-    with pytest.raises(LLMProviderError) as timeout_exc:
+    with pytest.raises(LLMProviderError) as fast_exc:
         await extract_prescription(
             image_b64="ZmFrZQ==",
             mime_type="image/jpeg",
             provider="gemini",
             api_key="AIzaSyTimeoutKey",
-            model="gemini-2.5-flash",
+            model="gemini-3.8-flash",
+            read_mode="fast",
         )
-    assert timeout_exc.value.status_code == 504
+    assert fast_exc.value.status_code == 504
+    assert "fast mode" in fast_exc.value.detail
+    assert "Switch to Fast mode" not in fast_exc.value.detail
+
+    with pytest.raises(LLMProviderError) as deep_exc:
+        await extract_prescription(
+            image_b64="ZmFrZQ==",
+            mime_type="image/jpeg",
+            provider="gemini",
+            api_key="AIzaSyTimeoutKey",
+            model="gemini-3.8-flash",
+            read_mode="deep",
+        )
+    assert deep_exc.value.status_code == 504
+    assert "deep mode" in deep_exc.value.detail
+    assert "switch to Fast mode" in deep_exc.value.detail
 
 
 @pytest.mark.asyncio
-async def test_http_503_raises_503(monkeypatch: pytest.MonkeyPatch) -> None:
-    def overloaded_handler(_request: httpx.Request) -> httpx.Response:
+async def test_http_503_retries_same_model_then_succeeds_or_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    sleep_calls: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleep_calls.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    seen_urls: list[str] = []
+    exhaust_urls: list[str] = []
+    phase = "retry_ok"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if phase == "retry_ok":
+            seen_urls.append(str(request.url))
+            if len(seen_urls) <= 2:
+                return httpx.Response(503, json={"error": {"message": "Service overloaded"}})
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": '{"medications":[{"name":"Crocin"}]}'}]}}]},
+            )
+        exhaust_urls.append(str(request.url))
         return httpx.Response(503, json={"error": {"message": "Service overloaded"}})
 
-    _install_mock_httpx(monkeypatch, overloaded_handler)
+    _install_mock_httpx(monkeypatch, handler)
+    res = await extract_prescription(
+        image_b64="ZmFrZQ==",
+        mime_type="image/jpeg",
+        provider="gemini",
+        api_key="AIzaSyRetryOkKey",
+        model="gemini-3.8-flash",
+        read_mode="fast",
+    )
+    assert res.medications[0].name == "Crocin"
+    assert len(seen_urls) == 3
+    assert len(sleep_calls) == 2
+    assert all("gemini-3.8-flash" in u for u in seen_urls)
+
+    phase = "always_503"
     with pytest.raises(LLMProviderError) as overload_exc:
         await extract_prescription(
             image_b64="ZmFrZQ==",
@@ -574,6 +647,9 @@ async def test_http_503_raises_503(monkeypatch: pytest.MonkeyPatch) -> None:
             model="gemini-2.5-flash",
         )
     assert overload_exc.value.status_code == 503
+    assert len(exhaust_urls) == 3
+    assert all("gemini-2.5-flash" in u for u in exhaust_urls)
+    assert "Tap Retry in a few seconds." in overload_exc.value.detail
 
 
 @pytest.mark.asyncio
@@ -682,6 +758,19 @@ async def test_gemini_retries_without_response_json_schema_on_400(
     assert result.medications[0].name == "Dolo"
     assert "responseJsonSchema" in attempts[0]
     assert "responseJsonSchema" not in attempts[1]
+
+    # Warm-worker cache skips responseJsonSchema on Attempt 1 for the same model.
+    second_result = await extract_prescription(
+        image_b64="ZmFrZQ==",
+        mime_type="image/jpeg",
+        provider="gemini",
+        api_key="AIzaSySchemaFallbackKey",
+        model="gemini-2.5-flash",
+        read_mode="fast",
+    )
+    assert second_result.medications[0].name == "Dolo"
+    assert len(attempts) == 3
+    assert "responseJsonSchema" not in attempts[2]
 
 
 def test_preprocessor_enhances_rgb_jpeg_even_in_fast_mode() -> None:

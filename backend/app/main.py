@@ -48,9 +48,9 @@ def reset_time_cache() -> None:
 
 
 _RATE_LIMIT_RULES: dict[str, tuple[int, float]] = {
-    "/api/v1/prescriptions/extract": (20, 60.0),
-    "/api/v1/settings/test-key": (30, 60.0),
-    "/api/v1/settings/models": (30, 60.0),
+    "/api/v1/prescriptions/extract": (45, 60.0),
+    "/api/v1/settings/test-key": (60, 60.0),
+    "/api/v1/settings/models": (60, 60.0),
     "/api/v1/auth/login": (10, 60.0),
     "/api/v1/auth/register": (5, 60.0),
 }

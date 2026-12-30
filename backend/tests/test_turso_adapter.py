@@ -345,3 +345,52 @@ async def test_turso_error_raises_runtime_error(monkeypatch: pytest.MonkeyPatch)
 
     with pytest.raises(RuntimeError, match="SQLite syntax error near X"):
         await database.ensure_db_initialized()
+
+
+@pytest.mark.asyncio
+async def test_turso_create_tables_batched_into_at_most_two_pipeline_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure_turso(monkeypatch)
+    pipeline_calls: list[list[str]] = []
+
+    class _MockAsyncClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _MockAsyncClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(
+            self,
+            url: str,
+            headers: dict[str, str] | None = None,
+            json: dict[str, Any] | None = None,
+        ) -> _FakeResponse:
+            reqs = (json or {})["requests"]
+            sqls = [r["stmt"]["sql"] for r in reqs if r["type"] == "execute"]
+            pipeline_calls.append(sqls)
+            results: list[dict[str, Any]] = []
+            for sql in sqls:
+                if sql.strip().upper().startswith("ALTER TABLE"):
+                    results.append(
+                        {
+                            "type": "error",
+                            "error": {"message": "duplicate column name: patient_phone"},
+                        }
+                    )
+                else:
+                    results.append(_ok_execute())
+            results.append({"type": "ok", "response": {"type": "close"}})
+            return _FakeResponse({"results": results})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _MockAsyncClient)
+
+    await database.ensure_db_initialized()
+    assert len(pipeline_calls) == 2
+    assert any("CREATE TABLE IF NOT EXISTS users" in s for s in pipeline_calls[0])
+    assert any("CREATE INDEX IF NOT EXISTS idx_prescriptions_phone" in s for s in pipeline_calls[0])
+    assert all("ALTER TABLE" in s for s in pipeline_calls[1])

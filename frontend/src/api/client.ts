@@ -278,7 +278,7 @@ export async function extractPrescription(
     formData.append('base_url', options.base_url);
   }
 
-  const timeoutMs = mode === 'deep' ? 100_000 : 60_000;
+  const timeoutMs = mode === 'deep' ? 125_000 : 65_000;
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
 
@@ -294,7 +294,9 @@ export async function extractPrescription(
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new ApiError(
         504,
-        'Scan timed out waiting for the LLM provider. Try Fast mode or switch to a faster Flash model.'
+        mode === 'deep'
+          ? 'Scan timed out waiting for the LLM provider (deep mode). Tap Retry or switch to Fast mode.'
+          : "Scan timed out waiting for the LLM provider (fast mode). Tap Retry — the provider's servers are responding slowly right now."
       );
     }
     throw new ApiError(0, 'Network error: unable to reach backend server.');
@@ -324,9 +326,12 @@ export async function extractPrescription(
   if (!response.ok) {
     let fallback = `Request failed with status ${response.status}`;
     if (response.status === 503) {
-      fallback = 'The selected model is temporarily overloaded (503). Retry shortly or switch model.';
+      fallback = 'Provider is temporarily overloaded (503). Tap Retry in a few seconds.';
     } else if (response.status === 504) {
-      fallback = 'LLM provider timed out (504). Try Fast mode or a faster Flash model.';
+      fallback =
+        mode === 'deep'
+          ? 'LLM provider timed out (deep mode). Tap Retry or switch to Fast mode.'
+          : "LLM provider timed out (fast mode). Tap Retry — the provider's servers are responding slowly right now.";
     }
     const { message, code } = extractDetailAndCode(parsedBody, fallback);
     if (response.status === 401 && code === 'AUTH_REQUIRED' && onAuthRequiredHandler) {
