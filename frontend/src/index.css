@@ -2,6 +2,12 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
   html,
   body {
     -webkit-overflow-scrolling: touch;
@@ -29,17 +35,21 @@
 @media (horizontal-viewport-segments: 2) {
   [data-fold-split='true'] {
     display: grid !important;
-    grid-template-columns: env(viewport-segment-width 0 0) 1fr !important;
-    column-gap: calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0)) !important;
+    grid-template-columns: minmax(0, env(viewport-segment-width 0 0)) minmax(0, 1fr) !important;
+    column-gap: max(16px, calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0))) !important;
     align-items: start;
   }
 
   [data-fold-split='true'] > [data-fold-pane='left'] {
     grid-column: 1 / 2 !important;
+    min-width: 0 !important;
+    padding-right: 4px;
   }
 
   [data-fold-split='true'] > [data-fold-pane='right'] {
     grid-column: 2 / 3 !important;
+    min-width: 0 !important;
+    padding-left: 4px;
   }
 }
 

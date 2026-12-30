@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { motion } from 'framer-motion';
 import {
   AlertCircle,
   Eye,
@@ -120,7 +121,12 @@ export default function AuthScreen({
         </button>
       </div>
 
-      <div className="mx-auto w-full max-w-sm space-y-5">
+      <motion.div
+        initial={{ opacity: 0, y: 14, scale: 0.98 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+        className="mx-auto w-full max-w-sm space-y-5"
+      >
         {persistenceIssues.length > 0 && (
           <div
             role="alert"
@@ -345,7 +351,7 @@ export default function AuthScreen({
         <p className="text-center text-[11px] text-zinc-500 dark:text-zinc-500">
           Your session uses a secure HttpOnly cookie. Patient records &amp; LLM keys are strictly isolated per account.
         </p>
-      </div>
+      </motion.div>
     </div>
   );
 }

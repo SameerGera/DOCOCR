@@ -411,14 +411,14 @@ export default function PastRecordsView({
   return (
     <div
       data-fold-split="true"
-      className="mx-auto max-w-6xl min-[680px]:grid min-[680px]:grid-cols-12 min-[680px]:items-start min-[680px]:gap-6"
+      className="mx-auto w-full max-w-7xl min-[680px]:grid min-[680px]:grid-cols-12 min-[680px]:items-start min-[680px]:gap-4 lg:gap-6"
     >
       {/* LEFT PANE: Patient Directory */}
       <section
         data-fold-pane="left"
         className={`${
           mobileShowingDetail ? 'hidden min-[680px]:block' : 'block'
-        } min-[680px]:col-span-5 lg:col-span-4`}
+        } min-w-0 min-[680px]:col-span-5 lg:col-span-4`}
       >
         <div className="min-[680px]:flex min-[680px]:h-[calc(100dvh-6.5rem)] min-[680px]:flex-col min-[680px]:overflow-hidden min-[680px]:rounded-2xl min-[680px]:border min-[680px]:border-slate-200 min-[680px]:bg-white min-[680px]:shadow-sm dark:min-[680px]:border-slate-800 dark:min-[680px]:bg-slate-900">
           {/* Native Sticky Search Header (Mobile) / Top Pane Header (Dual Pane) */}
@@ -608,6 +608,7 @@ export default function PastRecordsView({
       <section
         ref={detailScrollRef}
         data-fold-pane="right"
+        data-mobile-detail-open={mobileShowingDetail && !isDualPane ? 'true' : undefined}
         onScroll={handleDetailPaneScroll}
         onTouchStart={handleDetailTouchStart}
         onTouchMove={handleDetailTouchMove}
@@ -622,7 +623,7 @@ export default function PastRecordsView({
         }
         className={`${
           mobileShowingDetail ? 'block' : 'hidden min-[680px]:block'
-        } touch-pan-y pb-[calc(5.5rem+env(safe-area-inset-bottom))] min-[680px]:col-span-7 min-[680px]:h-[calc(100dvh-6.5rem)] min-[680px]:overflow-y-auto min-[680px]:overscroll-contain min-[680px]:pb-4 min-[680px]:pr-1 lg:col-span-8`}
+        } min-w-0 touch-pan-y pb-[calc(6.5rem+env(safe-area-inset-bottom))] min-[680px]:col-span-7 min-[680px]:h-[calc(100dvh-6.5rem)] min-[680px]:overflow-y-auto min-[680px]:overscroll-contain min-[680px]:pb-4 min-[680px]:pr-1 lg:col-span-8`}
       >
         {/* Mobile Sticky Native-Style Back Header */}
         <div className="sticky top-0 z-20 -mx-3 mb-3 flex items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 py-2.5 backdrop-blur-md min-[680px]:hidden dark:border-slate-800 dark:bg-slate-900/95">

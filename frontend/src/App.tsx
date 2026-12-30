@@ -8,6 +8,7 @@ import {
   type FormEvent,
   type TouchEvent as ReactTouchEvent,
 } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import {
   AlertCircle,
   AlertTriangle,
@@ -297,10 +298,16 @@ export default function App() {
   // Raw OCR collapsible
   const [showRawOcr, setShowRawOcr] = useState(false);
 
-  // Toast notifications + swipe-to-dismiss
+  // Toast notifications (Framer Motion drag-to-dismiss)
   const [toast, setToast] = useState<ToastState | null>(null);
-  const [toastDragX, setToastDragX] = useState(0);
-  const toastTouchStartRef = useRef<number | null>(null);
+
+  // Horizontal swipe gesture between Editor <-> Records (scroll/pinch safe)
+  const tabSwipeRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    blocked: boolean;
+  } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const vitalsTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -313,7 +320,6 @@ export default function App() {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
-    setToastDragX(0);
     setToast({ id: Date.now(), kind, message, onRetry });
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
@@ -326,7 +332,6 @@ export default function App() {
       window.clearTimeout(toastTimerRef.current);
       toastTimerRef.current = null;
     }
-    setToastDragX(0);
     setToast(null);
   }, []);
 
@@ -1569,26 +1574,50 @@ export default function App() {
     showToast('info', 'Form cleared.');
   };
 
-  const handleToastTouchStart = (event: ReactTouchEvent<HTMLDivElement>) => {
-    toastTouchStartRef.current = event.touches[0]?.clientX ?? null;
-  };
-
-  const handleToastTouchMove = (event: ReactTouchEvent<HTMLDivElement>) => {
-    if (toastTouchStartRef.current === null) {
+  const handleWorkspaceTouchStart = (event: ReactTouchEvent<HTMLDivElement>) => {
+    if (event.touches.length !== 1) {
+      tabSwipeRef.current = null;
       return;
     }
-    const dx = (event.touches[0]?.clientX ?? 0) - toastTouchStartRef.current;
-    if (dx > 0) {
-      setToastDragX(dx);
-    }
+    const target = event.target as HTMLElement | null;
+    // Never hijack touches inside inputs, textareas, selects, ScanViewer zoom stage, or horizontal scroll tables
+    const blocked = Boolean(
+      target?.closest(
+        'input, textarea, select, [data-swipe-ignore="true"], .overflow-x-auto, [role="dialog"]'
+      )
+    );
+    tabSwipeRef.current = {
+      startX: event.touches[0].clientX,
+      startY: event.touches[0].clientY,
+      startTime: Date.now(),
+      blocked,
+    };
   };
 
-  const handleToastTouchEnd = () => {
-    toastTouchStartRef.current = null;
-    if (toastDragX > 65) {
-      dismissToast();
-    } else {
-      setToastDragX(0);
+  const handleWorkspaceTouchEnd = (event: ReactTouchEvent<HTMLDivElement>) => {
+    const start = tabSwipeRef.current;
+    tabSwipeRef.current = null;
+    if (!start || start.blocked || event.changedTouches.length === 0) {
+      return;
+    }
+    const dx = event.changedTouches[0].clientX - start.startX;
+    const dy = event.changedTouches[0].clientY - start.startY;
+    const dt = Math.max(1, Date.now() - start.startTime);
+    const isStrongHorizontal = Math.abs(dx) > 85 && Math.abs(dx) > Math.abs(dy) * 1.8 && dt < 650;
+    if (!isStrongHorizontal) {
+      return;
+    }
+    // Swipe left on Editor -> go to Records; swipe right on Records -> back to Editor (only if mobile detail isn't open)
+    if (activeTab === 'editor' && dx < 0) {
+      vibrateLight();
+      setActiveTab('records');
+      bumpRecords();
+    } else if (activeTab === 'records' && dx > 0) {
+      const mobileDetailOpen = Boolean(document.querySelector('[data-mobile-detail-open="true"]'));
+      if (!mobileDetailOpen) {
+        vibrateLight();
+        setActiveTab('editor');
+      }
     }
   };
 
@@ -1759,10 +1788,14 @@ export default function App() {
     : 'Configure AI';
 
   return (
-    <>
-      <div className="min-h-dvh bg-zinc-50 px-3 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-3 text-zinc-900 min-[680px]:px-5 min-[680px]:pb-8 min-[680px]:pt-4 dark:bg-zinc-950 dark:text-zinc-100 print:hidden">
+    <MotionConfig reducedMotion="user">
+      <div
+        onTouchStart={handleWorkspaceTouchStart}
+        onTouchEnd={handleWorkspaceTouchEnd}
+        className="min-h-dvh w-full max-w-full overflow-x-clip bg-zinc-50 px-3 pb-[calc(6.5rem+env(safe-area-inset-bottom))] pt-3 text-zinc-900 min-[680px]:px-4 min-[680px]:pb-8 min-[680px]:pt-4 lg:px-6 dark:bg-zinc-950 dark:text-zinc-100 print:hidden"
+      >
         {/* Compact Mobile Top Bar (< 680px: phones & Z Fold cover screen) */}
-        <header className="mx-auto mb-3 flex max-w-xl items-center justify-between gap-2 min-[680px]:hidden">
+        <header className="mx-auto mb-3 flex w-full max-w-xl items-center justify-between gap-2 min-[680px]:hidden">
           <div className="flex min-w-0 items-center gap-2">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-600 text-white">
               <ScanLine className="h-4 w-4" />
@@ -1778,8 +1811,9 @@ export default function App() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.94 }}
               onClick={() => setAiModalOpen(true)}
               aria-label="Configure AI provider and API key"
               title={`AI Settings (${aiPillLabel})`}
@@ -1791,68 +1825,79 @@ export default function App() {
                 }`}
               />
               <Settings2 className="h-3.5 w-3.5" />
-            </button>
-            <button
+            </motion.button>
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.94 }}
               onClick={() => setCorrectionsModalOpen(true)}
               aria-label="OCR spelling memory"
               title="OCR Spelling Memory"
               className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
             >
               <BookMarked className="h-4 w-4" />
-            </button>
-            <button
+            </motion.button>
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.94 }}
               onClick={cycleTheme}
               aria-label={`Theme: ${themeLabel}. Tap to switch.`}
               title={`Theme: ${themeLabel}`}
               className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
             >
               <ThemeIcon className="h-4 w-4" />
-            </button>
-            <button
+            </motion.button>
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.94 }}
               onClick={() => void handleLogout()}
               aria-label="Log out"
               title="Log out"
               className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-500 hover:text-red-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:text-red-400"
             >
               <LogOut className="h-4 w-4" />
-            </button>
+            </motion.button>
           </div>
         </header>
 
-        {/* Streamlined Single-Row Desktop / Tablet / Z Fold Unfolded Navbar */}
-        <header className="mx-auto mb-5 hidden max-w-6xl items-center justify-between gap-4 border-b border-zinc-200/80 pb-3 min-[680px]:flex dark:border-zinc-800/80">
+        {/* Responsive Single-Row Unfolded / Tablet / Desktop Navbar (zero clipping at >= 680px) */}
+        <header className="mx-auto mb-4 hidden w-full max-w-7xl items-center justify-between gap-2 border-b border-zinc-200/80 pb-3 min-[680px]:flex lg:gap-4 dark:border-zinc-800/80">
           {/* Left: Minimal Brand Mark */}
-          <div className="flex shrink-0 items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-600 text-white">
+          <div className="flex min-w-0 shrink-0 items-center gap-2">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-600 text-white">
               <ScanLine className="h-4 w-4" />
             </div>
-            <h1 className="text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-              Rx Digitizer
+            <h1 className="whitespace-nowrap text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+              <span className="lg:hidden">Rx</span>
+              <span className="hidden lg:inline">Rx Digitizer</span>
             </h1>
           </div>
 
-          {/* Center: Clean Segmented Tab Control */}
+          {/* Center: Clean Segmented Tab Control with Framer Motion spring pill */}
           <nav
             role="tablist"
             aria-label="Workspace View"
-            className="inline-flex items-center rounded-lg border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-800 dark:bg-zinc-900"
+            className="inline-flex shrink-0 items-center rounded-lg border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-800 dark:bg-zinc-900"
           >
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'editor'}
               onClick={() => setActiveTab('editor')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition ${
+              className={`relative inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition lg:px-3.5 ${
                 activeTab === 'editor'
-                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-white'
+                  ? 'text-zinc-900 dark:text-white'
                   : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
               }`}
             >
-              <ScanLine className="h-3.5 w-3.5" />
-              <span>Editor</span>
+              {activeTab === 'editor' && (
+                <motion.span
+                  layoutId="desktopNavPill"
+                  transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                  className="absolute inset-0 rounded-md bg-white shadow-xs dark:bg-zinc-800"
+                />
+              )}
+              <ScanLine className="relative z-10 h-3.5 w-3.5 shrink-0" />
+              <span className="relative z-10">Editor</span>
             </button>
 
             <button
@@ -1863,16 +1908,23 @@ export default function App() {
                 setActiveTab('records');
                 bumpRecords();
               }}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition ${
+              className={`relative inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition lg:px-3.5 ${
                 activeTab === 'records'
-                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-white'
+                  ? 'text-zinc-900 dark:text-white'
                   : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
               }`}
             >
-              <Users className="h-3.5 w-3.5" />
-              <span>Records</span>
+              {activeTab === 'records' && (
+                <motion.span
+                  layoutId="desktopNavPill"
+                  transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                  className="absolute inset-0 rounded-md bg-white shadow-xs dark:bg-zinc-800"
+                />
+              )}
+              <Users className="relative z-10 h-3.5 w-3.5 shrink-0" />
+              <span className="relative z-10">Records</span>
               {patientCount > 0 && (
-                <span className="rounded-full bg-zinc-200/80 px-1.5 py-0.5 text-[10px] font-medium leading-none tabular-nums text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
+                <span className="relative z-10 rounded-full bg-zinc-200/80 px-1.5 py-0.5 text-[10px] font-medium leading-none tabular-nums text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
                   {patientCount}
                 </span>
               )}
@@ -1881,20 +1933,22 @@ export default function App() {
             <button
               type="button"
               onClick={() => setCorrectionsModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium text-zinc-500 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+              title="OCR Spelling Memory"
+              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-zinc-500 transition hover:text-zinc-900 lg:px-3.5 dark:text-zinc-400 dark:hover:text-zinc-200"
             >
-              <BookMarked className="h-3.5 w-3.5" />
-              <span>Memory</span>
+              <BookMarked className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden min-[760px]:inline">Memory</span>
             </button>
           </nav>
 
           {/* Right: Compact AI Status Pill + Theme Icon + Account Dropdown */}
-          <div className="flex shrink-0 items-center gap-2">
-            <button
+          <div className="flex min-w-0 shrink-0 items-center gap-1.5 lg:gap-2">
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.96 }}
               onClick={() => setAiModalOpen(true)}
-              title="Configure AI provider, model & API key"
-              className="inline-flex h-8 max-w-[200px] items-center gap-2 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              title={`AI Settings (${aiPillLabel})`}
+              className="inline-flex h-8 max-w-[132px] items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 lg:max-w-[200px] lg:gap-2 lg:px-2.5 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               <span
                 className={`h-2 w-2 shrink-0 rounded-full ${
@@ -1903,144 +1957,169 @@ export default function App() {
               />
               <span className="truncate">{aiPillLabel}</span>
               <Settings2 className="h-3.5 w-3.5 shrink-0 text-zinc-400 dark:text-zinc-500" />
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.94 }}
               onClick={cycleTheme}
               aria-label={`Theme: ${themeLabel}. Click to switch.`}
               title={`Theme: ${themeLabel}`}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 transition hover:bg-zinc-50 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 transition hover:bg-zinc-50 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             >
               <ThemeIcon className="h-3.5 w-3.5" />
-            </button>
+            </motion.button>
 
-            <div ref={accountMenuRef} className="relative">
-              <button
+            <div ref={accountMenuRef} className="relative shrink-0">
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.96 }}
                 aria-expanded={accountMenuOpen}
                 aria-haspopup="menu"
+                aria-label={`Account menu (${accountLabel})`}
                 onClick={() => setAccountMenuOpen((prev) => !prev)}
-                className="inline-flex h-8 max-w-[165px] items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                className="inline-flex h-8 max-w-[160px] items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 lg:gap-1.5 lg:px-2.5 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
                 <User className="h-3.5 w-3.5 shrink-0 text-zinc-400 dark:text-zinc-500" />
-                <span className="truncate">{accountLabel}</span>
+                <span className="hidden truncate lg:inline">{accountLabel}</span>
                 <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400 dark:text-zinc-500" />
-              </button>
+              </motion.button>
 
-              {accountMenuOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 top-10 z-50 w-48 overflow-hidden rounded-xl border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-800 dark:bg-[#111113]"
-                >
-                  <div className="border-b border-zinc-100 px-3 py-2 text-[11px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-                    Signed in as{' '}
-                    <span className="font-medium text-zinc-900 dark:text-zinc-200">
-                      @{currentUser.username}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setAccountMenuOpen(false);
-                      setPasswordError(null);
-                      setPasswordModalOpen(true);
-                    }}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              <AnimatePresence>
+                {accountMenuOpen && (
+                  <motion.div
+                    role="menu"
+                    initial={{ opacity: 0, scale: 0.96, y: -4 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.96, y: -4 }}
+                    transition={{ duration: 0.14, ease: 'easeOut' }}
+                    className="absolute right-0 top-10 z-50 w-48 origin-top-right overflow-hidden rounded-xl border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-800 dark:bg-[#111113]"
                   >
-                    <KeyRound className="h-3.5 w-3.5 text-zinc-400" />
-                    <span>Change Password</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setAccountMenuOpen(false);
-                      void handleLogout();
-                    }}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10"
-                  >
-                    <LogOut className="h-3.5 w-3.5" />
-                    <span>Log Out</span>
-                  </button>
-                </div>
-              )}
+                    <div className="border-b border-zinc-100 px-3 py-2 text-[11px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                      Signed in as{' '}
+                      <span className="font-medium text-zinc-900 dark:text-zinc-200">
+                        @{currentUser.username}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setPasswordError(null);
+                        setPasswordModalOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    >
+                      <KeyRound className="h-3.5 w-3.5 text-zinc-400" />
+                      <span>Change Password</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        void handleLogout();
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      <span>Log Out</span>
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           </div>
         </header>
 
-        {/* Swipe-to-dismiss Toast Notification (above mobile bottom tab bar) */}
-        {toast && (
-          <div className="fixed bottom-20 right-4 z-50 max-w-[calc(100vw-2rem)] min-[680px]:bottom-4 min-[680px]:right-4 min-[680px]:max-w-sm">
-            <div
-              role="status"
-              aria-live="polite"
-              onTouchStart={handleToastTouchStart}
-              onTouchMove={handleToastTouchMove}
-              onTouchEnd={handleToastTouchEnd}
-              onTouchCancel={handleToastTouchEnd}
-              style={{
-                transform: toastDragX > 0 ? `translateX(${toastDragX}px)` : undefined,
-                opacity: toastDragX > 0 ? Math.max(0.25, 1 - toastDragX / 150) : 1,
+        {/* Framer Motion Drag-to-Dismiss Toast Notification */}
+        <AnimatePresence>
+          {toast && (
+            <motion.div
+              key={toast.id}
+              initial={{ opacity: 0, y: 18, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, x: 90, transition: { duration: 0.16 } }}
+              transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+              drag="x"
+              dragConstraints={{ left: 0, right: 0 }}
+              dragElastic={{ left: 0.05, right: 0.85 }}
+              onDragEnd={(_event, info) => {
+                if (info.offset.x > 65 || info.velocity.x > 350) {
+                  dismissToast();
+                }
               }}
-              className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg transition-opacity ${
-                toast.kind === 'success'
-                  ? 'border-teal-200 bg-white text-zinc-900 dark:border-teal-500/30 dark:bg-[#111113] dark:text-zinc-100'
-                  : toast.kind === 'error'
-                  ? 'border-red-200 bg-white text-zinc-900 dark:border-red-500/30 dark:bg-[#111113] dark:text-zinc-100'
-                  : 'border-amber-200 bg-white text-zinc-900 dark:border-amber-500/30 dark:bg-[#111113] dark:text-zinc-100'
-              }`}
+              className="fixed bottom-20 right-4 z-50 max-w-[calc(100vw-2rem)] cursor-grab active:cursor-grabbing min-[680px]:bottom-4 min-[680px]:right-4 min-[680px]:max-w-sm"
             >
-              {toast.kind === 'success' ? (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
-              ) : toast.kind === 'error' ? (
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-              ) : (
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-              )}
-              <div className="min-w-0 flex-1 space-y-2">
-                <span className="block break-words text-xs font-medium leading-relaxed">
-                  {toast.message}
-                </span>
-                {toast.onRetry && (
-                  <button
-                    type="button"
-                    onClick={toast.onRetry}
-                    className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-teal-500"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    <span>Retry</span>
-                  </button>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={dismissToast}
-                aria-label="Dismiss notification"
-                className="inline-flex min-h-[26px] min-w-[26px] shrink-0 items-center justify-center rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+              <div
+                role="status"
+                aria-live="polite"
+                className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg ${
+                  toast.kind === 'success'
+                    ? 'border-teal-200 bg-white text-zinc-900 dark:border-teal-500/30 dark:bg-[#111113] dark:text-zinc-100'
+                    : toast.kind === 'error'
+                    ? 'border-red-200 bg-white text-zinc-900 dark:border-red-500/30 dark:bg-[#111113] dark:text-zinc-100'
+                    : 'border-amber-200 bg-white text-zinc-900 dark:border-amber-500/30 dark:bg-[#111113] dark:text-zinc-100'
+                }`}
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
+                {toast.kind === 'success' ? (
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
+                ) : toast.kind === 'error' ? (
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                ) : (
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                )}
+                <div className="min-w-0 flex-1 space-y-2">
+                  <span className="block break-words text-xs font-medium leading-relaxed">
+                    {toast.message}
+                  </span>
+                  {toast.onRetry && (
+                    <button
+                      type="button"
+                      onClick={toast.onRetry}
+                      className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-teal-500"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Retry</span>
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={dismissToast}
+                  aria-label="Dismiss notification"
+                  className="inline-flex min-h-[26px] min-w-[26px] shrink-0 items-center justify-center rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-        {/* VIEW 1: EDITOR */}
+        {/* Animated Workspace View Switcher (Editor <-> Records) */}
+        <AnimatePresence mode="wait" initial={false}>
         {activeTab === 'editor' ? (
-          <div
+          <motion.div
+            key="view-editor"
+            initial={{ opacity: 0, x: -16 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -16 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
             data-fold-split={scanFile ? 'true' : undefined}
             className={
               scanFile
-                ? 'mx-auto max-w-6xl items-start min-[680px]:grid min-[680px]:grid-cols-12 min-[680px]:gap-5'
-                : 'mx-auto max-w-2xl'
+                ? 'mx-auto w-full max-w-7xl items-start min-[680px]:grid min-[680px]:grid-cols-12 min-[680px]:gap-4 lg:gap-6'
+                : 'mx-auto w-full max-w-2xl'
             }
           >
             {/* Z Fold Unfolded / Desktop Sticky Scan Viewer (Left Column) */}
             {scanFile && (
               <div
                 data-fold-pane="left"
-                className="hidden min-[680px]:sticky min-[680px]:top-4 min-[680px]:col-span-5 min-[680px]:block"
+                data-swipe-ignore="true"
+                className="hidden min-w-0 min-[680px]:sticky min-[680px]:top-4 min-[680px]:col-span-5 min-[680px]:block"
               >
                 <ScanViewer
                   file={scanFile}
@@ -2058,32 +2137,38 @@ export default function App() {
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
-              className={`space-y-5 rounded-xl border bg-white p-4 transition sm:p-5 dark:bg-[#111113] ${
+              className={`min-w-0 space-y-5 rounded-xl border bg-white p-3.5 transition min-[420px]:p-4 sm:p-5 dark:bg-[#111113] ${
                 isDragging
                   ? 'border-dashed border-teal-500 ring-2 ring-teal-500/20'
                   : 'border-zinc-200 dark:border-zinc-800/80'
               } ${scanFile ? 'min-[680px]:col-span-7' : ''}`}
             >
               {/* Copied-to-New-Rx Safety Banner */}
-              {copiedFromBanner && (
-                <div
-                  role="status"
-                  className="flex items-start justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2 text-xs font-medium text-teal-900 dark:border-teal-500/25 dark:bg-teal-500/10 dark:text-teal-200"
-                >
-                  <div className="flex items-start gap-2">
-                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
-                    <span>{copiedFromBanner}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setCopiedFromBanner(null)}
-                    aria-label="Dismiss banner"
-                    className="inline-flex min-h-[24px] min-w-[24px] shrink-0 items-center justify-center rounded p-0.5 text-teal-700 hover:bg-teal-100 dark:text-teal-300 dark:hover:bg-teal-500/20"
+              <AnimatePresence initial={false}>
+                {copiedFromBanner && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0, y: -4 }}
+                    animate={{ opacity: 1, height: 'auto', y: 0 }}
+                    exit={{ opacity: 0, height: 0, y: -4 }}
+                    transition={{ duration: 0.18 }}
+                    role="status"
+                    className="flex items-start justify-between gap-2 overflow-hidden rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2 text-xs font-medium text-teal-900 dark:border-teal-500/25 dark:bg-teal-500/10 dark:text-teal-200"
                   >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
+                    <div className="flex items-start gap-2">
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+                      <span>{copiedFromBanner}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCopiedFromBanner(null)}
+                      aria-label="Dismiss banner"
+                      className="inline-flex min-h-[24px] min-w-[24px] shrink-0 items-center justify-center rounded p-0.5 text-teal-700 hover:bg-teal-100 dark:text-teal-300 dark:hover:bg-teal-500/20"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
               {/* Slim No-Key Setup Prompt (only shown when no working API key is saved) */}
               {settingsLoaded && !hasActiveValidKey && (
@@ -2104,7 +2189,7 @@ export default function App() {
                 </div>
               )}
 
-              {/* Primary Action Row */}
+              {/* Primary Action Row (wraps gracefully inside narrow Z Fold split pane) */}
               <section className="space-y-2.5">
                 <input
                   ref={fileInputRef}
@@ -2115,40 +2200,43 @@ export default function App() {
                   className="hidden"
                 />
 
-                <div className="flex flex-col gap-2 min-[375px]:flex-row min-[375px]:gap-2.5">
-                  <button
+                <div className="flex flex-wrap gap-2">
+                  <motion.button
                     type="button"
+                    whileTap={{ scale: 0.97 }}
                     disabled={isScanning}
                     onClick={() => {
                       if (!isScanningRef.current) {
                         fileInputRef.current?.click();
                       }
                     }}
-                    className="flex min-h-[44px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-teal-500 disabled:cursor-not-allowed disabled:opacity-70"
+                    className="flex min-h-[42px] min-w-[160px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-teal-500 disabled:cursor-not-allowed disabled:opacity-70"
                   >
                     <Camera className="h-4 w-4 shrink-0" />
                     <span>{isScanning ? 'Scanning...' : 'Scan Prescription'}</span>
-                  </button>
+                  </motion.button>
 
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={{ scale: 0.97 }}
                     onClick={() => triggerCleanPrint(false)}
-                    className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-sm font-medium text-zinc-800 transition hover:bg-zinc-50 dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
+                    className="flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 text-sm font-medium text-zinc-800 transition hover:bg-zinc-50 min-[420px]:flex-none dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
                   >
                     <Printer className="h-4 w-4 shrink-0" />
                     <span>Print</span>
-                  </button>
+                  </motion.button>
 
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={{ scale: 0.97 }}
                     onClick={() => setPrintModalOpen(true)}
                     aria-label="Print margins and letterhead calibration"
                     title="Margins & Letterhead Pad Calibration"
-                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                    className="flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-2.5 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50 min-[420px]:flex-none dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
                   >
                     <SlidersHorizontal className="h-4 w-4 shrink-0" />
                     <span>Margins</span>
-                  </button>
+                  </motion.button>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
@@ -2174,8 +2262,8 @@ export default function App() {
                       Scanned in {(lastScanTiming.totalMs / 1000).toFixed(1)}s
                     </span>
                   ) : (
-                    <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
-                      Drag &amp; drop an image or press Ctrl+V / Cmd+V to paste
+                    <span className="hidden text-[11px] text-zinc-400 sm:inline dark:text-zinc-500">
+                      Drop image or press Ctrl+V / Cmd+V to paste
                     </span>
                   )}
                 </div>
@@ -2184,15 +2272,22 @@ export default function App() {
               {/* Scan Progress, Mobile Scan Viewer & Review Banner */}
               {(isScanning || scanFile || showReviewBanner) && (
                 <section className="space-y-3">
-                  {isScanning && (
-                    <div className="flex items-center gap-3 rounded-lg border border-teal-200 bg-teal-50/60 p-3 dark:border-teal-500/25 dark:bg-teal-500/10">
-                      {thumbnailUrl && (
-                        <img
-                          src={thumbnailUrl}
-                          alt="Prescription preview"
-                          className="h-12 w-12 shrink-0 rounded-lg border border-teal-200 object-cover dark:border-teal-500/30"
-                        />
-                      )}
+                  <AnimatePresence initial={false}>
+                    {isScanning && (
+                      <motion.div
+                        initial={{ opacity: 0, height: 0, y: -4 }}
+                        animate={{ opacity: 1, height: 'auto', y: 0 }}
+                        exit={{ opacity: 0, height: 0, y: -4 }}
+                        transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                        className="flex items-center gap-3 overflow-hidden rounded-lg border border-teal-200 bg-teal-50/60 p-3 dark:border-teal-500/25 dark:bg-teal-500/10"
+                      >
+                        {thumbnailUrl && (
+                          <img
+                            src={thumbnailUrl}
+                            alt="Prescription preview"
+                            className="h-12 w-12 shrink-0 rounded-lg border border-teal-200 object-cover dark:border-teal-500/30"
+                          />
+                        )}
                       <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="text-xs font-medium text-teal-900 dark:text-teal-200">
                           {scanStage === 1
@@ -2207,11 +2302,12 @@ export default function App() {
                           />
                         </div>
                       </div>
-                    </div>
-                  )}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
 
                   {scanFile && (
-                    <div className="min-[680px]:hidden">
+                    <div className="min-[680px]:hidden" data-swipe-ignore="true">
                       <button
                         type="button"
                         onClick={() => setMobileViewerOpen((prev) => !prev)}
@@ -2224,15 +2320,23 @@ export default function App() {
                           <ChevronDown className="h-4 w-4" />
                         )}
                       </button>
-                      {mobileViewerOpen && (
-                        <div className="mt-2">
-                          <ScanViewer
-                            file={scanFile}
-                            isScanning={isScanning}
-                            onRescanRotated={(deg) => void handleRescanRotated(deg)}
-                          />
-                        </div>
-                      )}
+                      <AnimatePresence initial={false}>
+                        {mobileViewerOpen && (
+                          <motion.div
+                            initial={{ opacity: 0, height: 0 }}
+                            animate={{ opacity: 1, height: 'auto' }}
+                            exit={{ opacity: 0, height: 0 }}
+                            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                            className="mt-2 overflow-hidden"
+                          >
+                            <ScanViewer
+                              file={scanFile}
+                              isScanning={isScanning}
+                              onRescanRotated={(deg) => void handleRescanRotated(deg)}
+                            />
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
                     </div>
                   )}
 
@@ -2290,7 +2394,7 @@ export default function App() {
                         patient: { ...prev.patient, phone: e.target.value || null },
                       }))
                     }
-                    placeholder="e.g. 98765 43210 (Primary ID for records & search)"
+                    placeholder="e.g. 98765 43210"
                     className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base font-medium tabular-nums text-zinc-900 placeholder:font-normal placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:min-h-[38px] sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
                   />
 
@@ -2355,7 +2459,13 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-12 gap-3">
-                  <div className="col-span-12 min-[460px]:col-span-6">
+                  <div
+                    className={
+                      scanFile
+                        ? 'col-span-12 xl:col-span-6'
+                        : 'col-span-12 min-[460px]:col-span-6'
+                    }
+                  >
                     <label
                       htmlFor="patient-name"
                       className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
@@ -2377,7 +2487,13 @@ export default function App() {
                     />
                   </div>
 
-                  <div className="col-span-6 min-[460px]:col-span-3">
+                  <div
+                    className={
+                      scanFile
+                        ? 'col-span-6 xl:col-span-3'
+                        : 'col-span-6 min-[460px]:col-span-3'
+                    }
+                  >
                     <label
                       htmlFor="patient-age-sex"
                       className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
@@ -2399,7 +2515,13 @@ export default function App() {
                     />
                   </div>
 
-                  <div className="col-span-6 min-[460px]:col-span-3">
+                  <div
+                    className={
+                      scanFile
+                        ? 'col-span-6 xl:col-span-3'
+                        : 'col-span-6 min-[460px]:col-span-3'
+                    }
+                  >
                     <label
                       htmlFor="patient-date"
                       className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
@@ -2417,7 +2539,13 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div
+                  className={
+                    scanFile
+                      ? 'grid grid-cols-1 gap-3 xl:grid-cols-2'
+                      : 'grid grid-cols-1 gap-3 sm:grid-cols-2'
+                  }
+                >
                   <div>
                     <div className="mb-1 flex items-center justify-between gap-2">
                       <label
@@ -2701,31 +2829,44 @@ export default function App() {
                 )}
               </section>
             </main>
-          </div>
+          </motion.div>
         ) : (
           /* VIEW 2: PAST RECORDS WORKSPACE */
-          <PastRecordsView
-            key={currentUser.id}
-            refreshKey={recordsRefreshKey}
-            initialSelectedKey={recordsInitialKey}
-            todayStr={syncedTodayStr}
-            onConsumeInitialSelectedKey={() => setRecordsInitialKey(null)}
-            onCopyToNewRx={handleCopyToNewRx}
-            onEditRecord={handleEditHistoricalRecord}
-            onNewVisitFromLatest={handleNewVisitFromLatest}
-            onNewBlankForPatient={handleNewBlankForPatient}
-            onRecordsChanged={bumpRecords}
-            onNotify={showToast}
-          />
+          <motion.div
+            key="view-records"
+            initial={{ opacity: 0, x: 16 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: 16 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            className="w-full min-w-0"
+          >
+            <PastRecordsView
+              key={currentUser.id}
+              refreshKey={recordsRefreshKey}
+              initialSelectedKey={recordsInitialKey}
+              todayStr={syncedTodayStr}
+              onConsumeInitialSelectedKey={() => setRecordsInitialKey(null)}
+              onCopyToNewRx={handleCopyToNewRx}
+              onEditRecord={handleEditHistoricalRecord}
+              onNewVisitFromLatest={handleNewVisitFromLatest}
+              onNewBlankForPatient={handleNewBlankForPatient}
+              onRecordsChanged={bumpRecords}
+              onNotify={showToast}
+            />
+          </motion.div>
         )}
+        </AnimatePresence>
       </div>
 
       {/* AI Provider & API Key Modal (kept mounted so model discovery runs smoothly) */}
-      <div
+      <motion.div
+        initial={false}
+        animate={aiModalOpen ? { opacity: 1 } : { opacity: 0 }}
+        transition={{ duration: 0.16 }}
         className={
           aiModalOpen
             ? 'fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs print:hidden'
-            : 'hidden'
+            : 'pointer-events-none hidden'
         }
         onClick={(e) => {
           if (e.target === e.currentTarget) {
@@ -2733,10 +2874,15 @@ export default function App() {
           }
         }}
       >
-        <div
+        <motion.div
           role="dialog"
           aria-modal="true"
           aria-label="AI Provider & API Key Settings"
+          initial={false}
+          animate={
+            aiModalOpen ? { opacity: 1, scale: 1, y: 0 } : { opacity: 0, scale: 0.96, y: 8 }
+          }
+          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
           className="w-full max-w-lg space-y-4 rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-[#111113]"
         >
           <div className="flex items-start justify-between gap-3 border-b border-zinc-200 pb-3 dark:border-zinc-800">
@@ -2777,13 +2923,24 @@ export default function App() {
             onNotifyError={(msg) => showToast('error', msg)}
             onNotifySuccess={(msg) => showToast('success', msg)}
           />
-        </div>
-      </div>
+        </motion.div>
+      </motion.div>
 
       {/* Change Password Modal */}
+      <AnimatePresence>
       {passwordModalOpen && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs print:hidden">
-          <form
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs print:hidden"
+        >
+          <motion.form
+            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 10 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
             onSubmit={(e) => void handleChangePasswordSubmit(e)}
             className="w-full max-w-sm space-y-4 rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-[#111113]"
           >
@@ -2903,26 +3060,34 @@ export default function App() {
                 {isChangingPassword ? 'Updating...' : 'Update'}
               </button>
             </div>
-          </form>
-        </div>
+          </motion.form>
+        </motion.div>
       )}
+      </AnimatePresence>
 
-      {/* Mobile-Native Fixed Bottom Tab Bar (< 680px only) */}
+      {/* Mobile-Native Fixed Bottom Tab Bar (< 680px only, solid opaque surface) */}
       <nav
         aria-label="Mobile Navigation"
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white/95 pb-[max(8px,env(safe-area-inset-bottom))] min-[680px]:hidden dark:border-zinc-800 dark:bg-[#111113]/95 print:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white pb-[max(10px,env(safe-area-inset-bottom))] min-[680px]:hidden dark:border-zinc-800 dark:bg-[#111113] print:hidden"
       >
         <div className="mx-auto grid max-w-md grid-cols-2 px-2 pt-1">
           <button
             type="button"
             aria-current={activeTab === 'editor' ? 'page' : undefined}
             onClick={() => setActiveTab('editor')}
-            className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium transition ${
+            className={`relative flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium transition ${
               activeTab === 'editor'
                 ? 'text-teal-600 dark:text-teal-400'
                 : 'text-zinc-500 active:bg-zinc-100 dark:text-zinc-400 dark:active:bg-zinc-800'
             }`}
           >
+            {activeTab === 'editor' && (
+              <motion.span
+                layoutId="mobileNavIndicator"
+                transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                className="absolute top-0 h-0.5 w-10 rounded-full bg-teal-600 dark:bg-teal-400"
+              />
+            )}
             <ScanLine className="h-5 w-5" />
             <span>Editor</span>
           </button>
@@ -2934,12 +3099,19 @@ export default function App() {
               setActiveTab('records');
               bumpRecords();
             }}
-            className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium transition ${
+            className={`relative flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium transition ${
               activeTab === 'records'
                 ? 'text-teal-600 dark:text-teal-400'
                 : 'text-zinc-500 active:bg-zinc-100 dark:text-zinc-400 dark:active:bg-zinc-800'
             }`}
           >
+            {activeTab === 'records' && (
+              <motion.span
+                layoutId="mobileNavIndicator"
+                transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                className="absolute top-0 h-0.5 w-10 rounded-full bg-teal-600 dark:bg-teal-400"
+              />
+            )}
             <span className="relative inline-flex">
               <Users className="h-5 w-5" />
               {patientCount > 0 && (
@@ -2990,6 +3162,6 @@ export default function App() {
           todayStr={syncedTodayStr}
         />
       </div>
-    </>
+    </MotionConfig>
   );
 }

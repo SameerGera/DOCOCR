@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { AlertTriangle, Check, Plus, Sparkles, Undo2, X } from 'lucide-react';
 import {
   createEmptyMedication,
@@ -61,11 +62,11 @@ export default function MedicationList({
 
   return (
     <section className="space-y-3">
-      <div className="flex items-center justify-between border-b border-zinc-200 pb-2 dark:border-zinc-800">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-700 dark:text-zinc-300">
+      <div className="flex min-w-0 items-center justify-between gap-2 border-b border-zinc-200 pb-2 dark:border-zinc-800">
+        <h2 className="min-w-0 truncate text-xs font-semibold uppercase tracking-wider text-zinc-700 dark:text-zinc-300">
           Rx — Medications
         </h2>
-        <span className="text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+        <span className="shrink-0 whitespace-nowrap text-[11px] font-medium tabular-nums text-zinc-400 dark:text-zinc-500">
           {medications.length} {medications.length === 1 ? 'item' : 'items'}
         </span>
       </div>
@@ -76,6 +77,7 @@ export default function MedicationList({
         </p>
       ) : (
         <div className="space-y-2.5">
+          <AnimatePresence initial={false}>
           {medications.map((med, index) => {
             const flagged = med.confidence === 'low' || med.needs_review;
             const autoFix = autoFixes.find(
@@ -88,9 +90,13 @@ export default function MedicationList({
             const showExtra = hasExtraText || Boolean(expandedRows[index]);
 
             return (
-              <div
+              <motion.div
                 key={index}
-                className={`rounded-xl border p-3 transition ${
+                initial={{ opacity: 0, y: 10, scale: 0.985 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.14 } }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                className={`min-w-0 rounded-xl border p-3 transition-colors ${
                   flagged
                     ? 'border-amber-200 border-l-2 border-l-amber-500 bg-amber-50/60 dark:border-amber-500/25 dark:border-l-amber-500 dark:bg-amber-500/[0.06]'
                     : 'border-zinc-200 bg-zinc-50/50 dark:border-zinc-800/80 dark:bg-zinc-900/40'
@@ -259,20 +265,22 @@ export default function MedicationList({
                     </button>
                   </div>
                 )}
-              </div>
+              </motion.div>
             );
           })}
+          </AnimatePresence>
         </div>
       )}
 
-      <button
+      <motion.button
         type="button"
+        whileTap={{ scale: 0.97 }}
         onClick={addMedication}
         className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 transition hover:bg-zinc-50 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
       >
         <Plus className="h-3.5 w-3.5" />
         Add Medicine
-      </button>
+      </motion.button>
     </section>
   );
 }

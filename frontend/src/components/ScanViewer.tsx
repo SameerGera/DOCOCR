@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { motion } from 'framer-motion';
 import { RotateCcw, RotateCw, ScanLine, ZoomIn, ZoomOut } from 'lucide-react';
 
 interface ScanViewerProps {
@@ -170,7 +171,12 @@ export default function ScanViewer({
   };
 
   return (
-    <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-zinc-800/80 dark:bg-[#111113]">
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+      className="min-w-0 overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-zinc-800/80 dark:bg-[#111113]"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-3 py-2 dark:border-zinc-800/80 dark:bg-[#111113]">
         <span
           className="truncate text-xs font-medium text-zinc-700 dark:text-zinc-300"
@@ -268,6 +274,6 @@ export default function ScanViewer({
       <p className="border-t border-zinc-200 bg-zinc-50 px-3 py-1.5 text-center text-[11px] text-zinc-500 dark:border-zinc-800/80 dark:bg-[#111113] dark:text-zinc-500">
         Pinch, double-tap, or drag to inspect handwriting
       </p>
-    </div>
+    </motion.div>
   );
 }
