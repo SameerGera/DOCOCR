@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import math
 import os
@@ -29,7 +30,7 @@ from app.config import (
     is_turso_enabled,
     is_vercel,
 )
-from app.database import check_db_health, init_db
+from app.database import check_db_health, consume_auth_rate_limit, init_db
 from app.deps import AuthRequiredError
 from app.routers import auth, corrections, patients, prescriptions, settings
 from app.schemas import HealthResponse
@@ -60,11 +61,10 @@ def reset_time_cache() -> None:
 
 _RATE_LIMIT_RULES: dict[str, tuple[int, float]] = {
     "/api/v1/prescriptions/extract": (45, 60.0),
-    "/api/v1/settings/test-key": (60, 60.0),
-    "/api/v1/settings/models": (60, 60.0),
     "/api/v1/auth/login": (10, 60.0),
     "/api/v1/auth/register": (5, 60.0),
 }
+_AUTH_RATE_LIMIT_PATHS = frozenset({"/api/v1/auth/login", "/api/v1/auth/register"})
 _rate_buckets: dict[tuple[str, str], deque[float]] = defaultdict(deque)
 
 
@@ -73,12 +73,54 @@ def reset_rate_limiter() -> None:
     _rate_buckets.clear()
 
 
+def _parse_ip(raw: str) -> Optional[str]:
+    candidate = (raw or "").strip()
+    if not candidate:
+        return None
+    if candidate.startswith("[") and "]" in candidate:
+        candidate = candidate[1 : candidate.index("]")]
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
+
+
+def _is_non_public_ip(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return True
+    return bool(
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
 def _client_ip(request: Request) -> str:
+    vercel_forwarded = request.headers.get("x-vercel-forwarded-for", "").strip()
+    if vercel_forwarded:
+        parsed = _parse_ip(vercel_forwarded.split(",")[0].strip())
+        if parsed:
+            return parsed
+
+    real_ip = _parse_ip(request.headers.get("x-real-ip", ""))
+    if real_ip:
+        return real_ip
+
     forwarded = request.headers.get("x-forwarded-for", "").strip()
     if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
+        hops = [_parse_ip(part) for part in forwarded.split(",")]
+        valid_hops = [hop for hop in hops if hop]
+        for hop in reversed(valid_hops):
+            if not _is_non_public_ip(hop):
+                return hop
+        if valid_hops:
+            return valid_hops[-1]
+
     if request.client and request.client.host:
         return request.client.host
     return "unknown"
@@ -150,20 +192,36 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
     )
     if rate_limit_enabled and rule is not None:
         max_requests, window_seconds = rule
-        now = time.monotonic()
-        bucket = _rate_buckets[(path, _client_ip(request))]
-        while bucket and now - bucket[0] >= window_seconds:
-            bucket.popleft()
-        if len(bucket) >= max_requests:
-            retry_after = max(1, math.ceil(window_seconds - (now - bucket[0])))
-            response = JSONResponse(
-                status_code=429,
-                content={"detail": "Too many requests — please wait a moment."},
-                headers={"Retry-After": str(retry_after)},
+        client_ip = _client_ip(request)
+        if path in _AUTH_RATE_LIMIT_PATHS:
+            allowed, retry_after = await consume_auth_rate_limit(
+                f"{path}:{client_ip}",
+                max_requests=int(max_requests),
+                window_seconds=int(window_seconds),
             )
-            _apply_security_headers(response, path)
-            return response
-        bucket.append(now)
+            if not allowed:
+                response = JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many requests — please wait a moment."},
+                    headers={"Retry-After": str(retry_after)},
+                )
+                _apply_security_headers(response, path)
+                return response
+        else:
+            now = time.monotonic()
+            bucket = _rate_buckets[(path, client_ip)]
+            while bucket and now - bucket[0] >= window_seconds:
+                bucket.popleft()
+            if len(bucket) >= max_requests:
+                retry_after = max(1, math.ceil(window_seconds - (now - bucket[0])))
+                response = JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many requests — please wait a moment."},
+                    headers={"Retry-After": str(retry_after)},
+                )
+                _apply_security_headers(response, path)
+                return response
+            bucket.append(now)
 
     response = await call_next(request)
     _apply_security_headers(response, path)
@@ -235,19 +293,9 @@ async def llm_provider_exception_handler(
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
 
-@app.get("/api/v1/health", response_model=HealthResponse)
-async def health_check(response: Response) -> HealthResponse:
+@app.get("/api/v1/health")
+async def health_check(response: Response):
     missing = get_missing_hard_requirements()
-    fernet_source = get_fernet_source()
-    env_label = "vercel" if is_vercel() else "local"
-
-    if is_turso_enabled():
-        db_mode = "turso"
-    elif is_strict_prod():
-        db_mode = "unconfigured"
-    else:
-        db_mode = "sqlite"
-
     db_ready = False
     db_error: Optional[str] = None
     if not missing:
@@ -256,6 +304,16 @@ async def health_check(response: Response) -> HealthResponse:
     ready = (len(missing) == 0) and db_ready
     if not ready:
         response.status_code = 503
+
+    if is_strict_prod():
+        return {"status": "ok" if ready else "error"}
+
+    fernet_source = get_fernet_source()
+    env_label = "vercel" if is_vercel() else "local"
+    if is_turso_enabled():
+        db_mode = "turso"
+    else:
+        db_mode = "sqlite"
 
     return HealthResponse(
         status="ok" if ready else "blocked",

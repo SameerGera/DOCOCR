@@ -1,6 +1,28 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-serif: "Instrument Serif", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --color-forest-ink: #051f20;
+  --color-dark-pine: #0b2b26;
+  --color-deep-evergreen: #163832;
+  --color-eucalyptus: #235347;
+  --color-soft-sage: #8eb69b;
+  --color-mint-mist: #daf1de;
+  --color-mint-glass: #f8fcf9;
+  --color-crisp-white: #ffffff;
+  --color-canvas-bg: #f3f7f4;
+  --color-border-sage: #d8e6dc;
+  --color-preview-mat: #e9f1ec;
+  --color-amber-bg: #fef3c7;
+  --color-amber-border: #fde68a;
+  --color-amber-dot: #d97706;
+  --color-amber-text: #92400e;
+}
+
 @layer base {
   *,
   *::before,
@@ -13,14 +35,15 @@
     -webkit-overflow-scrolling: touch;
     overscroll-behavior-y: contain;
     overflow-x: clip;
-    background-color: #fafafa;
-    color: #18181b;
+    background-color: #f3f7f4;
+    color: #051f20;
+    font-family: "Plus Jakarta Sans", system-ui, sans-serif;
   }
 
   html.dark,
   html.dark body {
-    background-color: #09090b;
-    color: #f4f4f5;
+    background-color: #051f20;
+    color: #daf1de;
   }
 
   button,

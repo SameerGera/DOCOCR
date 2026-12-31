@@ -43,17 +43,17 @@ export default function FollowUpDateBar({
   };
 
   return (
-    <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+    <div className="space-y-2 rounded-xl border border-border-sage bg-canvas-bg/80 p-3 dark:border-eucalyptus dark:bg-deep-evergreen/40">
       {/* Calculated Date Preview Card */}
       {hasDate && preview && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/90 px-3 py-2 dark:border-blue-800 dark:bg-blue-950/50">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-soft-sage/40 bg-mint-mist/90 px-3 py-2 dark:border-eucalyptus dark:bg-deep-evergreen">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <Calendar className="h-4 w-4 shrink-0 text-[#0d6efd] dark:text-blue-400" />
-            <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+            <Calendar className="h-4 w-4 shrink-0 text-eucalyptus dark:text-soft-sage" />
+            <span className="text-sm font-bold text-forest-ink dark:text-mint-mist">
               {preview.formatted}
             </span>
             {preview.relative && (
-              <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-bold text-blue-700 shadow-2xs dark:bg-slate-900 dark:text-blue-300">
+              <span className="rounded-full bg-crisp-white px-2 py-0.5 text-[11px] font-bold text-eucalyptus shadow-2xs dark:bg-deep-evergreen dark:text-mint-mist">
                 {preview.relative}
               </span>
             )}
@@ -63,13 +63,13 @@ export default function FollowUpDateBar({
               </span>
             )}
             {current.interval_label && (
-              <span className="text-[11px] font-medium text-blue-900/80 dark:text-blue-200/80">
+              <span className="text-[11px] font-medium text-eucalyptus dark:text-soft-sage">
                 ({current.interval_label})
               </span>
             )}
           </div>
 
-          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-eucalyptus dark:text-soft-sage">
             <Clock className="h-3 w-3" />
             {timeSource === 'google' ? 'Google synced' : 'System clock'}
           </span>
@@ -89,7 +89,7 @@ export default function FollowUpDateBar({
         <div className="flex min-w-[155px] flex-1 items-center gap-2">
           <label
             htmlFor="follow-up-date-input"
-            className="shrink-0 text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400"
+            className="shrink-0 text-[11px] font-bold uppercase tracking-wider text-eucalyptus dark:text-soft-sage"
           >
             Follow-Up Date
           </label>
@@ -98,16 +98,16 @@ export default function FollowUpDateBar({
             type="date"
             value={current.follow_up_date ?? ''}
             onChange={(e) => handleManualDateChange(e.target.value)}
-            className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[34px] sm:text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-soft-sage/60 bg-crisp-white px-2.5 py-1.5 text-base text-forest-ink focus:border-eucalyptus focus:outline-none focus:ring-2 focus:ring-eucalyptus sm:min-h-[34px] sm:text-xs dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist"
           />
         </div>
 
-        <label className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 select-none rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 sm:min-h-[34px] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+        <label className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 select-none rounded-lg border border-border-sage bg-crisp-white px-2.5 text-[11px] font-semibold text-eucalyptus sm:min-h-[34px] dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist">
           <input
             type="checkbox"
             checked={skipSundays}
             onChange={(e) => onSkipSundaysChange(e.target.checked)}
-            className="h-4 w-4 rounded border-slate-300 text-[#0d6efd] focus:ring-[#0d6efd]"
+            className="h-4 w-4 rounded border-soft-sage/60 text-eucalyptus focus:ring-eucalyptus"
           />
           <span>Skip Sundays</span>
         </label>
@@ -116,7 +116,7 @@ export default function FollowUpDateBar({
           <button
             type="button"
             onClick={() => onChange(emptyFollowUp())}
-            className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700 sm:min-h-[34px] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+            className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border border-border-sage bg-crisp-white px-2.5 text-[11px] font-semibold text-eucalyptus hover:border-red-300 hover:bg-red-50 hover:text-red-700 sm:min-h-[34px] dark:border-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage"
           >
             <X className="h-3.5 w-3.5" />
             <span>Clear</span>
@@ -125,7 +125,7 @@ export default function FollowUpDateBar({
       </div>
 
       {!hasDate && (
-        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+        <p className="text-[11px] text-eucalyptus dark:text-soft-sage">
           Type e.g. <span className="font-mono">&ldquo;F/U after 7 days&rdquo;</span> above to
           auto-calculate from {timeSource === 'google' ? 'Google-synced' : 'today\u2019s'} date, or
           pick manually.

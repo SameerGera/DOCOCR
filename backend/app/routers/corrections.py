@@ -19,6 +19,7 @@ from app.schemas import (
     OcrCorrectionRecord,
     UserPublic,
 )
+from app.services.prompts import sanitize_spelling_memory_text
 
 router = APIRouter(prefix="/api/v1/corrections", tags=["corrections"])
 
@@ -60,8 +61,8 @@ async def learn_corrections_endpoint(
     """Learn or reinforce one or more spelling corrections for the current user."""
     valid_items: list[dict[str, str]] = []
     for item in payload.corrections:
-        wrong = " ".join(item.wrong_text.strip().split())
-        corrected = " ".join(item.corrected_text.strip().split())
+        wrong = sanitize_spelling_memory_text(item.wrong_text)
+        corrected = sanitize_spelling_memory_text(item.corrected_text)
         if len(wrong) < 2 or len(corrected) < 2:
             continue
         if wrong.upper() == "[ILLEGIBLE]" or corrected.upper() == "[ILLEGIBLE]":

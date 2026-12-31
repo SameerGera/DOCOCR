@@ -1,5 +1,3 @@
-export type ProviderType = 'gemini' | 'openai' | 'anthropic' | 'openrouter';
-
 export type ConfidenceLevel = 'high' | 'medium' | 'low';
 
 export type CorrectionFieldType = 'medication' | 'diagnosis' | 'investigation' | 'general';
@@ -90,45 +88,17 @@ export interface PrescriptionSummary {
   updated_at: string;
 }
 
-export interface SaveApiKeyRequest {
-  provider: ProviderType;
-  api_key: string;
-  model_name?: string | null;
-  base_url?: string | null;
-  set_active?: boolean;
-  verify?: boolean;
-}
-
-export interface MaskedProviderSetting {
-  provider: ProviderType;
-  model_name: string;
-  base_url: string | null;
-  masked_key: string;
-  is_active: boolean;
-  updated_at: string;
-  needs_resave?: boolean;
-}
-
-export interface SaveApiKeyResponse extends MaskedProviderSetting {
-  models: ModelInfo[];
-}
-
-export interface DeleteApiKeyResponse {
-  deleted: boolean;
-  provider: ProviderType;
-}
-
 export interface HealthStatus {
-  status: 'ok' | 'blocked';
-  ready: boolean;
-  environment: 'vercel' | 'local';
-  db_mode: 'turso' | 'sqlite' | 'unconfigured';
-  db_ready: boolean;
-  db_error: string | null;
-  fernet_source: 'env' | 'file' | 'missing';
-  auth_mode: 'accounts';
-  registration_code_required: boolean;
-  missing_requirements: string[];
+  status: 'ok' | 'blocked' | 'error';
+  ready?: boolean;
+  environment?: 'vercel' | 'local';
+  db_mode?: 'turso' | 'sqlite' | 'unconfigured';
+  db_ready?: boolean;
+  db_error?: string | null;
+  fernet_source?: 'env' | 'file' | 'missing';
+  auth_mode?: 'accounts';
+  registration_code_required?: boolean;
+  missing_requirements?: string[];
 }
 
 export type HealthResponse = HealthStatus;
@@ -220,49 +190,6 @@ export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
   compact_pad_layout: 'auto',
 };
 
-export interface SettingsListResponse {
-  active_provider: ProviderType | null;
-  providers: MaskedProviderSetting[];
-}
-
-export interface TestApiKeyRequest {
-  provider: ProviderType;
-  api_key?: string | null;
-  model_name?: string | null;
-  base_url?: string | null;
-}
-
-export interface TestApiKeyResponse {
-  ok: boolean;
-  provider: ProviderType;
-  model_name: string;
-  message: string;
-}
-
-export interface ModelInfo {
-  id: string;
-  display_name: string;
-}
-
-export interface ListModelsRequest {
-  provider: ProviderType;
-  api_key?: string | null;
-  base_url?: string | null;
-}
-
-export interface ListModelsResponse {
-  provider: ProviderType;
-  models: ModelInfo[];
-  recommended_model: string | null;
-}
-
-export interface UpdateModelRequest {
-  provider: ProviderType;
-  model_name: string;
-  base_url?: string | null;
-  set_active?: boolean;
-}
-
 export interface PatientHistoryGroup {
   patient_key: string;
   phone?: string | null;
@@ -290,9 +217,6 @@ export interface DeletePrescriptionResponse {
 }
 
 export interface ExtractOptions {
-  provider?: ProviderType;
-  model_name?: string;
-  base_url?: string;
   read_mode?: 'fast' | 'deep';
 }
 

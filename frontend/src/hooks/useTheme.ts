@@ -3,8 +3,8 @@ import { useCallback, useEffect, useState } from 'react';
 export type ThemePreference = 'system' | 'light' | 'dark';
 
 const STORAGE_KEY = 'dococr_theme';
-const LIGHT_THEME_COLOR = '#f1f5f9';
-const DARK_THEME_COLOR = '#020617';
+const LIGHT_THEME_COLOR = '#F3F7F4';
+const DARK_THEME_COLOR = '#051F20';
 
 function readStoredPreference(): ThemePreference {
   try {

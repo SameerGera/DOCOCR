@@ -30,6 +30,7 @@ def _setup_sqlite(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TURSO_AUTH_TOKEN", raising=False)
     monkeypatch.delenv("REGISTRATION_CODE", raising=False)
     monkeypatch.delenv("APP_ACCESS_PIN", raising=False)
+    monkeypatch.setenv("LLM_API_KEY", "server-side-test-llm-key")
     reset_rate_limiter()
     reset_time_cache()
 
@@ -180,7 +181,7 @@ def test_hybrid_ocr_memory_isolation_and_two_layer_auto_fix(
         # Alice extract -> Layer 1 prompt injection + Layer 2 deterministic auto-fix
         ext_a = alice.post(
             "/api/v1/prescriptions/extract",
-            headers={"X-LLM-API-Key": "AQ.TestKeyAlice1234", "X-LLM-Provider": "gemini"},
+            headers={},
             files={"file": ("rx.jpg", _sample_jpeg_bytes(), "image/jpeg")},
         )
         assert ext_a.status_code == 200
@@ -198,7 +199,7 @@ def test_hybrid_ocr_memory_isolation_and_two_layer_auto_fix(
         # Bob extract -> 0 of Alice's corrections or auto-fixes
         ext_b = bob.post(
             "/api/v1/prescriptions/extract",
-            headers={"X-LLM-API-Key": "AQ.TestKeyBob12345", "X-LLM-Provider": "gemini"},
+            headers={},
             files={"file": ("rx.jpg", _sample_jpeg_bytes(), "image/jpeg")},
         )
         assert ext_b.status_code == 200

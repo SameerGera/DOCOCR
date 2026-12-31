@@ -14,7 +14,7 @@ interface HistoryDrawerProps {
 
 const CONFIDENCE_STYLES: Record<ConfidenceLevel, string> = {
   high: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  medium: 'bg-slate-100 text-slate-700 border-slate-200',
+  medium: 'bg-canvas-bg text-eucalyptus border-border-sage',
   low: 'bg-amber-50 text-amber-800 border-amber-200',
 };
 
@@ -35,7 +35,7 @@ export default function HistoryDrawer({
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
       <div
-        className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]"
+        className="fixed inset-0 bg-dark-pine/40 backdrop-blur-[1px]"
         onClick={onClose}
         aria-hidden="true"
       />
@@ -44,15 +44,15 @@ export default function HistoryDrawer({
         role="dialog"
         aria-modal="true"
         aria-label="Saved Prescription History"
-        className="relative z-10 flex h-full w-full max-w-md flex-col bg-white shadow-xl"
+        className="relative z-10 flex h-full w-full max-w-md flex-col bg-crisp-white shadow-xl"
       >
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-          <h2 className="text-base font-bold text-slate-900">Saved Prescriptions</h2>
+        <div className="flex items-center justify-between border-b border-border-sage px-5 py-4">
+          <h2 className="text-base font-bold text-forest-ink">Saved Prescriptions</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close history"
-            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            className="rounded-lg p-1.5 text-eucalyptus hover:bg-canvas-bg hover:text-forest-ink"
           >
             <X className="h-5 w-5" />
           </button>
@@ -60,12 +60,12 @@ export default function HistoryDrawer({
 
         <div className="flex-1 overflow-y-auto p-4">
           {isLoading ? (
-            <div className="flex items-center justify-center gap-2 py-12 text-sm text-slate-500">
+            <div className="flex items-center justify-center gap-2 py-12 text-sm text-eucalyptus">
               <Loader2 className="h-4 w-4 animate-spin" />
               <span>Loading history...</span>
             </div>
           ) : items.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-10 text-center text-sm text-slate-500">
+            <p className="rounded-xl border border-dashed border-soft-sage/60 bg-canvas-bg px-4 py-10 text-center text-sm text-eucalyptus">
               No saved prescriptions yet.
             </p>
           ) : (
@@ -77,8 +77,8 @@ export default function HistoryDrawer({
                     key={item.id}
                     className={`group rounded-xl border transition ${
                       isActive
-                        ? 'border-blue-400 bg-blue-50/40'
-                        : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+                        ? 'border-eucalyptus bg-mint-mist/40'
+                        : 'border-border-sage bg-crisp-white hover:border-soft-sage/60 hover:bg-canvas-bg'
                     }`}
                   >
                     <div className="flex items-start gap-2 p-3">
@@ -88,7 +88,7 @@ export default function HistoryDrawer({
                         className="min-w-0 flex-1 text-left"
                       >
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate text-sm font-semibold text-slate-900">
+                          <span className="truncate text-sm font-semibold text-forest-ink">
                             {item.patient_name || 'Unnamed Patient'}
                           </span>
                           <span
@@ -99,12 +99,12 @@ export default function HistoryDrawer({
                         </div>
 
                         {item.diagnosis && (
-                          <p className="mt-0.5 truncate text-xs text-slate-600">
+                          <p className="mt-0.5 truncate text-xs text-eucalyptus">
                             {item.diagnosis}
                           </p>
                         )}
 
-                        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-eucalyptus">
                           <span>{item.visit_date || 'No date'}</span>
                           <span>
                             {item.medication_count}{' '}
@@ -120,7 +120,7 @@ export default function HistoryDrawer({
                         onClick={() => onDelete(item.id)}
                         aria-label={`Delete prescription ${item.id}`}
                         title="Delete record"
-                        className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                        className="shrink-0 rounded-lg p-1.5 text-soft-sage hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
                       >
                         {deletingId === item.id ? (
                           <Loader2 className="h-4 w-4 animate-spin" />

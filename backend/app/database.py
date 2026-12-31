@@ -112,6 +112,15 @@ _CREATE_OCR_CORRECTIONS_INDEX_SQL = (
     "ON user_ocr_corrections(user_id, times_seen DESC, updated_at DESC)"
 )
 
+_CREATE_AUTH_RATE_LIMITS_SQL = """
+CREATE TABLE IF NOT EXISTS auth_rate_limits (
+    bucket_key TEXT NOT NULL,
+    window_start INTEGER NOT NULL,
+    request_count INTEGER NOT NULL,
+    PRIMARY KEY (bucket_key, window_start)
+)
+"""
+
 _CREATE_USER_PRINT_SETTINGS_SQL = """
 CREATE TABLE IF NOT EXISTS user_print_settings (
     user_id INTEGER PRIMARY KEY,
@@ -301,6 +310,7 @@ async def _create_tables() -> None:
                 (_CREATE_PRESCRIPTIONS_SQL, []),
                 (_CREATE_USER_OCR_CORRECTIONS_SQL, []),
                 (_CREATE_USER_PRINT_SETTINGS_SQL, []),
+                (_CREATE_AUTH_RATE_LIMITS_SQL, []),
                 (_CREATE_PHONE_INDEX_SQL, []),
                 (_CREATE_USER_UPDATED_INDEX_SQL, []),
                 (_CREATE_USER_PHONE_INDEX_SQL, []),
@@ -323,6 +333,7 @@ async def _create_tables() -> None:
         await conn.execute(_CREATE_PRESCRIPTIONS_SQL)
         await conn.execute(_CREATE_USER_OCR_CORRECTIONS_SQL)
         await conn.execute(_CREATE_USER_PRINT_SETTINGS_SQL)
+        await conn.execute(_CREATE_AUTH_RATE_LIMITS_SQL)
         for alter_sql in (
             _ALTER_ADD_PHONE_SQL,
             _ALTER_ADD_USER_ID_SQL,
@@ -1236,3 +1247,51 @@ async def upsert_print_settings(user_id: int, settings: PrintSettings) -> PrintS
             await conn.execute(sql, tuple(params))
             await conn.commit()
     return settings
+
+
+async def consume_auth_rate_limit(
+    bucket_key: str,
+    max_requests: int,
+    window_seconds: int = 60,
+) -> tuple[bool, int]:
+    """Increment a fixed 1-minute auth bucket and return (allowed, retry_after_seconds)."""
+    await ensure_db_initialized()
+    now = int(datetime.now(timezone.utc).timestamp())
+    window = max(1, int(window_seconds))
+    window_start = now - (now % window)
+    prune_before = window_start - (window * 2)
+    retry_after = max(1, window - (now - window_start))
+    key = str(bucket_key)
+
+    prune_sql = "DELETE FROM auth_rate_limits WHERE window_start < ?"
+    upsert_sql = """
+        INSERT INTO auth_rate_limits (bucket_key, window_start, request_count)
+        VALUES (?, ?, 1)
+        ON CONFLICT(bucket_key, window_start) DO UPDATE SET
+            request_count = auth_rate_limits.request_count + 1
+    """
+    select_sql = """
+        SELECT request_count FROM auth_rate_limits
+        WHERE bucket_key = ? AND window_start = ?
+    """
+
+    if is_turso_enabled():
+        results = await _turso_pipeline(
+            [
+                (prune_sql, [prune_before]),
+                (upsert_sql, [key, window_start]),
+                (select_sql, [key, window_start]),
+            ]
+        )
+        rows = results[-1]["rows"] if results else []
+        count = int(rows[0]["request_count"]) if rows else 1
+    else:
+        async with _open_db() as conn:
+            await conn.execute(prune_sql, (prune_before,))
+            await conn.execute(upsert_sql, (key, window_start))
+            cursor = await conn.execute(select_sql, (key, window_start))
+            row = await cursor.fetchone()
+            await conn.commit()
+        count = int(row["request_count"]) if row is not None else 1
+
+    return (count <= int(max_requests), retry_after)

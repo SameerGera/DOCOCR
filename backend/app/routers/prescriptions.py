@@ -2,21 +2,19 @@
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import logging
 import time
 import uuid
 from typing import Optional
 
-from cryptography.fernet import InvalidToken
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 
+from app.config import get_llm_api_key, get_llm_base_url, get_llm_model, get_llm_provider
 from app.database import (
     create_prescription,
     delete_prescription,
     get_prescription,
-    get_provider_setting,
     list_ocr_corrections,
     list_prescriptions,
     update_prescription,
@@ -28,11 +26,12 @@ from app.schemas import (
     PrescriptionSummary,
     UserPublic,
 )
-from app.security import decrypt_user_key, validate_base_url
+from app.security import validate_base_url
 from app.services.llm_router import (
     LLMProviderError,
     extract_prescription,
     extract_prescription_with_meta,
+    extract_with_configured_llm,
 )
 from app.services.postprocess import apply_ocr_corrections, normalize_extracted_prescription
 from app.services.preprocessor import MAX_FILE_BYTES, preprocess_image
@@ -45,27 +44,25 @@ router = APIRouter(prefix="/api/v1/prescriptions", tags=["prescriptions"])
 async def extract_prescription_endpoint(
     response: Response,
     file: UploadFile = File(...),
-    provider: Optional[str] = Form(default=None),
-    model_name: Optional[str] = Form(default=None),
-    base_url: Optional[str] = Form(default=None),
     read_mode: str = Form(default="fast"),
-    x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
-    x_llm_provider: Optional[str] = Header(default=None, alias="X-LLM-Provider"),
-    x_llm_model: Optional[str] = Header(default=None, alias="X-LLM-Model"),
-    x_llm_base_url: Optional[str] = Header(default=None, alias="X-LLM-Base-Url"),
     current_user: UserPublic = Depends(get_current_user),
 ) -> PrescriptionExtractionResponse:
     """Preprocess an uploaded prescription image and extract structured JSON via Vision LLM."""
     req_id = uuid.uuid4().hex[:8]
     t_start = time.monotonic()
 
-    req_provider = (x_llm_provider or "").strip() or (provider or "").strip() or None
-    req_model = (x_llm_model or "").strip() or (model_name or "").strip() or None
-    raw_base_url = (x_llm_base_url or "").strip() or (base_url or "").strip() or None
+    resolved_key = get_llm_api_key()
+    if not resolved_key:
+        raise HTTPException(status_code=503, detail="AI service not configured on server")
+
+    resolved_provider = get_llm_provider()
+    resolved_model = get_llm_model()
+    raw_base_url = get_llm_base_url()
     try:
-        req_base_url = validate_base_url(raw_base_url)
+        resolved_base_url = validate_base_url(raw_base_url) or raw_base_url
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail="AI service not configured on server") from exc
+
     norm_mode = "deep" if (read_mode or "").strip().lower() == "deep" else "fast"
     max_dim = 2048 if norm_mode == "deep" else 1280
 
@@ -74,38 +71,13 @@ async def extract_prescription_endpoint(
         "extract_start req_id=%s mode=%s provider=%s model=%s raw_kb=%.1f",
         req_id,
         norm_mode,
-        req_provider or "saved",
-        req_model or "saved",
+        resolved_provider,
+        resolved_model,
         len(raw_bytes) / 1024.0,
     )
 
     t_db = time.monotonic()
-    if x_llm_api_key and x_llm_api_key.strip():
-        corrections = await list_ocr_corrections(current_user.id, limit=100)
-        resolved_provider = req_provider or "gemini"
-        resolved_key = x_llm_api_key.strip()
-        resolved_model = req_model
-        resolved_base_url = req_base_url
-    else:
-        stored, corrections = await asyncio.gather(
-            get_provider_setting(current_user.id, req_provider),
-            list_ocr_corrections(current_user.id, limit=100),
-        )
-        if stored is None:
-            raise HTTPException(
-                status_code=400,
-                detail="No API key saved for your account. Paste and save your API key above.",
-            )
-        resolved_provider = stored["provider"]
-        try:
-            resolved_key = decrypt_user_key(current_user.id, stored["encrypted_api_key"])
-        except InvalidToken as exc:
-            raise HTTPException(
-                status_code=400,
-                detail="Saved API key could not be decrypted — please re-save your API key.",
-            ) from exc
-        resolved_model = req_model or stored["model_name"]
-        resolved_base_url = req_base_url or stored["base_url"]
+    corrections = await list_ocr_corrections(current_user.id, limit=100)
     db_ms = round((time.monotonic() - t_db) * 1000.0)
     logger.info(
         "extract_db_ready req_id=%s db_ms=%d corrections=%d",
@@ -152,7 +124,15 @@ async def extract_prescription_endpoint(
                 call_kwargs["req_id"] = req_id
             result = await extract_prescription(**call_kwargs)
             repair_retried = False
-        else:
+        elif extract_with_configured_llm.__module__ != "app.services.llm_router":
+            result, repair_retried = await extract_with_configured_llm(
+                image_b64=image_b64,
+                mime_type=mime_type,
+                read_mode=norm_mode,
+                corrections=prompt_corrections,
+                req_id=req_id,
+            )
+        elif extract_prescription_with_meta.__module__ != "app.services.llm_router":
             result, repair_retried = await extract_prescription_with_meta(
                 image_b64=image_b64,
                 mime_type=mime_type,
@@ -160,6 +140,14 @@ async def extract_prescription_endpoint(
                 api_key=resolved_key,
                 model=resolved_model,
                 base_url=resolved_base_url,
+                read_mode=norm_mode,
+                corrections=prompt_corrections,
+                req_id=req_id,
+            )
+        else:
+            result, repair_retried = await extract_with_configured_llm(
+                image_b64=image_b64,
+                mime_type=mime_type,
                 read_mode=norm_mode,
                 corrections=prompt_corrections,
                 req_id=req_id,

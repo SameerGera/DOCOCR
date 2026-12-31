@@ -53,7 +53,7 @@ interface PastRecordsViewProps {
 const CONFIDENCE_STYLES: Record<ConfidenceLevel, string> = {
   high: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300',
   medium:
-    'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
+    'border-border-sage bg-canvas-bg text-eucalyptus dark:border-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage',
   low: 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200',
 };
 
@@ -420,11 +420,11 @@ export default function PastRecordsView({
           mobileShowingDetail ? 'hidden min-[680px]:block' : 'block'
         } min-w-0 min-[680px]:col-span-5 lg:col-span-4`}
       >
-        <div className="min-[680px]:flex min-[680px]:h-[calc(100dvh-6.5rem)] min-[680px]:flex-col min-[680px]:overflow-hidden min-[680px]:rounded-2xl min-[680px]:border min-[680px]:border-slate-200 min-[680px]:bg-white min-[680px]:shadow-sm dark:min-[680px]:border-slate-800 dark:min-[680px]:bg-slate-900">
+        <div className="min-[680px]:flex min-[680px]:h-[calc(100dvh-6.5rem)] min-[680px]:flex-col min-[680px]:overflow-hidden min-[680px]:rounded-2xl min-[680px]:border min-[680px]:border-border-sage min-[680px]:bg-crisp-white min-[680px]:shadow-sm dark:min-[680px]:border-eucalyptus dark:min-[680px]:bg-dark-pine">
           {/* Native Sticky Search Header (Mobile) / Top Pane Header (Dual Pane) */}
-          <div className="sticky top-0 z-20 -mx-3 space-y-2 border-b border-slate-200/70 bg-slate-100/95 px-3 py-2.5 backdrop-blur-md min-[680px]:static min-[680px]:mx-0 min-[680px]:shrink-0 min-[680px]:border-slate-200 min-[680px]:bg-white min-[680px]:p-3 min-[680px]:backdrop-blur-none dark:border-slate-800/70 dark:bg-slate-950/95 dark:min-[680px]:border-slate-800 dark:min-[680px]:bg-slate-900">
+          <div className="sticky top-0 z-20 -mx-3 space-y-2 border-b border-border-sage/70 bg-canvas-bg/95 px-3 py-2.5 backdrop-blur-md min-[680px]:static min-[680px]:mx-0 min-[680px]:shrink-0 min-[680px]:border-border-sage min-[680px]:bg-crisp-white min-[680px]:p-3 min-[680px]:backdrop-blur-none dark:border-eucalyptus/70 dark:bg-forest-ink/95 dark:min-[680px]:border-eucalyptus dark:min-[680px]:bg-dark-pine">
             <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-soft-sage" />
               <input
                 ref={searchInputRef}
                 type="search"
@@ -439,7 +439,7 @@ export default function PastRecordsView({
                 }}
                 placeholder="Search phone (default), name, or med..."
                 aria-label="Search patient records"
-                className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-11 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 min-[680px]:bg-slate-50 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:min-[680px]:bg-slate-800"
+                className="min-h-[44px] w-full rounded-xl border border-soft-sage/60 bg-crisp-white py-2.5 pl-9 pr-11 text-base text-forest-ink placeholder:text-soft-sage focus:border-eucalyptus focus:outline-none focus:ring-2 focus:ring-eucalyptus min-[680px]:bg-canvas-bg sm:text-sm dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:placeholder:text-eucalyptus dark:min-[680px]:bg-deep-evergreen"
               />
               {searchInput && (
                 <button
@@ -449,7 +449,7 @@ export default function PastRecordsView({
                     searchInputRef.current?.focus();
                   }}
                   aria-label="Clear search"
-                  className="absolute right-1 top-1/2 inline-flex min-h-[40px] min-w-[40px] -translate-y-1/2 items-center justify-center rounded-full text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                  className="absolute right-1 top-1/2 inline-flex min-h-[40px] min-w-[40px] -translate-y-1/2 items-center justify-center rounded-full text-soft-sage hover:bg-mint-mist hover:text-eucalyptus dark:hover:bg-eucalyptus dark:hover:text-mint-mist"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -457,20 +457,20 @@ export default function PastRecordsView({
             </div>
 
             <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-slate-600 dark:text-slate-400">
+              <span className="font-semibold text-eucalyptus dark:text-soft-sage">
                 {sortedPatients.length}{' '}
                 {sortedPatients.length === 1 ? 'patient' : 'patients'}
               </span>
 
               <div className="flex items-center gap-1.5">
-                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 min-[680px]:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:min-[680px]:bg-slate-800">
+                <div className="inline-flex rounded-lg border border-border-sage bg-crisp-white p-0.5 min-[680px]:bg-canvas-bg dark:border-eucalyptus dark:bg-deep-evergreen dark:min-[680px]:bg-deep-evergreen">
                   <button
                     type="button"
                     onClick={() => setSortMode('recent')}
                     className={`min-h-[36px] rounded-md px-3 py-1 font-semibold transition min-[680px]:min-h-[28px] min-[680px]:px-2.5 ${
                       sortMode === 'recent'
-                        ? 'bg-slate-900 text-white shadow-xs min-[680px]:bg-white min-[680px]:text-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:min-[680px]:bg-slate-700 dark:min-[680px]:text-white'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                        ? 'bg-dark-pine text-mint-mist shadow-xs min-[680px]:bg-crisp-white min-[680px]:text-forest-ink dark:bg-canvas-bg dark:text-forest-ink dark:min-[680px]:bg-eucalyptus dark:min-[680px]:text-mint-mist'
+                        : 'text-eucalyptus hover:text-forest-ink dark:text-soft-sage dark:hover:text-mint-mist'
                     }`}
                   >
                     Recent
@@ -480,8 +480,8 @@ export default function PastRecordsView({
                     onClick={() => setSortMode('alpha')}
                     className={`min-h-[36px] rounded-md px-3 py-1 font-semibold transition min-[680px]:min-h-[28px] min-[680px]:px-2.5 ${
                       sortMode === 'alpha'
-                        ? 'bg-slate-900 text-white shadow-xs min-[680px]:bg-white min-[680px]:text-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:min-[680px]:bg-slate-700 dark:min-[680px]:text-white'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                        ? 'bg-dark-pine text-mint-mist shadow-xs min-[680px]:bg-crisp-white min-[680px]:text-forest-ink dark:bg-canvas-bg dark:text-forest-ink dark:min-[680px]:bg-eucalyptus dark:min-[680px]:text-mint-mist'
+                        : 'text-eucalyptus hover:text-forest-ink dark:text-soft-sage dark:hover:text-mint-mist'
                     }`}
                   >
                     A–Z
@@ -494,7 +494,7 @@ export default function PastRecordsView({
                   disabled={isLoadingPatients}
                   aria-label="Refresh patient list"
                   title="Refresh"
-                  className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-50 min-[680px]:min-h-[30px] min-[680px]:min-w-[30px] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                  className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-border-sage bg-crisp-white text-eucalyptus hover:bg-canvas-bg disabled:opacity-50 min-[680px]:min-h-[30px] min-[680px]:min-w-[30px] dark:border-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage dark:hover:bg-deep-evergreen"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${isLoadingPatients ? 'animate-spin' : ''}`} />
                 </button>
@@ -505,20 +505,20 @@ export default function PastRecordsView({
           {/* Patient List — natural viewport scroll on mobile, independent pane scroll on >= 680px */}
           <div
             onTouchStart={blurSearchInput}
-            className="space-y-2.5 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-2.5 min-[680px]:flex-1 min-[680px]:space-y-0 min-[680px]:divide-y min-[680px]:divide-slate-100 min-[680px]:overflow-y-auto min-[680px]:overscroll-contain min-[680px]:pb-0 min-[680px]:pt-0 dark:min-[680px]:divide-slate-800"
+            className="space-y-2.5 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-2.5 min-[680px]:flex-1 min-[680px]:space-y-0 min-[680px]:divide-y min-[680px]:divide-border-sage min-[680px]:overflow-y-auto min-[680px]:overscroll-contain min-[680px]:pb-0 min-[680px]:pt-0 dark:min-[680px]:divide-eucalyptus"
           >
             {isLoadingPatients ? (
-              <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white py-14 text-sm text-slate-500 min-[680px]:rounded-none min-[680px]:border-0 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+              <div className="flex items-center justify-center gap-2 rounded-2xl border border-border-sage bg-crisp-white py-14 text-sm text-eucalyptus min-[680px]:rounded-none min-[680px]:border-0 dark:border-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage">
                 <Loader2 className="h-4 w-4 animate-spin" />
                 <span>Loading patients...</span>
               </div>
             ) : sortedPatients.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-12 text-center min-[680px]:rounded-none min-[680px]:border-0 dark:border-slate-700 dark:bg-slate-900">
-                <UserRound className="mx-auto mb-2 h-8 w-8 text-slate-300 dark:text-slate-600" />
-                <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+              <div className="rounded-2xl border border-dashed border-soft-sage/60 bg-crisp-white px-4 py-12 text-center min-[680px]:rounded-none min-[680px]:border-0 dark:border-eucalyptus dark:bg-deep-evergreen">
+                <UserRound className="mx-auto mb-2 h-8 w-8 text-soft-sage dark:text-eucalyptus" />
+                <p className="text-sm font-medium text-eucalyptus dark:text-soft-sage">
                   {debouncedQuery ? 'No matching patients found.' : 'No saved prescriptions yet.'}
                 </p>
-                <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
+                <p className="mt-1 text-xs text-soft-sage dark:text-eucalyptus">
                   {debouncedQuery
                     ? 'Try a different phone number, name, diagnosis, or medicine.'
                     : 'Scan and save a prescription in the Editor to build patient history.'}
@@ -535,43 +535,43 @@ export default function PastRecordsView({
                     onClick={() => handleSelectPatient(grp.patient_key)}
                     className={`flex min-h-[72px] w-full touch-manipulation items-center gap-2.5 rounded-2xl border p-3.5 text-left shadow-xs transition-transform active:scale-[0.99] min-[680px]:rounded-none min-[680px]:border-0 min-[680px]:border-l-4 min-[680px]:px-4 min-[680px]:py-3 min-[680px]:shadow-none ${
                       isSelected
-                        ? 'border-blue-300 bg-blue-50/80 min-[680px]:border-l-blue-600 min-[680px]:bg-blue-50/70 dark:border-blue-800 dark:bg-blue-950/40'
-                        : 'border-slate-200 bg-white hover:bg-slate-50 min-[680px]:border-l-transparent dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/60'
+                        ? 'border-soft-sage bg-mint-mist/80 min-[680px]:border-l-eucalyptus min-[680px]:bg-mint-mist/70 dark:border-eucalyptus dark:bg-deep-evergreen/70'
+                        : 'border-border-sage bg-crisp-white hover:bg-canvas-bg min-[680px]:border-l-transparent dark:border-eucalyptus dark:bg-deep-evergreen dark:hover:bg-deep-evergreen/60'
                     }`}
                   >
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {grp.phone ? (
-                          <span className="inline-flex items-center gap-1 text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                          <span className="inline-flex items-center gap-1 text-sm font-bold tabular-nums text-forest-ink dark:text-mint-mist">
                             <Phone className="h-3.5 w-3.5 shrink-0 text-[#1e823b] dark:text-emerald-400" />
                             {grp.phone}
                           </span>
                         ) : (
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                          <span className="rounded bg-canvas-bg px-1.5 py-0.5 text-[10px] font-semibold text-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage">
                             No Phone
                           </span>
                         )}
-                        <span className="ml-auto shrink-0 rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                        <span className="ml-auto shrink-0 rounded-full bg-mint-mist px-2 py-0.5 text-[10px] font-bold text-eucalyptus dark:bg-dark-pine dark:text-mint-mist">
                           {grp.visit_count} {grp.visit_count === 1 ? 'visit' : 'visits'}
                         </span>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        <span className="truncate text-xs font-semibold text-eucalyptus dark:text-mint-mist">
                           {grp.patient_name}
                         </span>
                         {grp.age_sex && (
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          <span className="rounded bg-canvas-bg px-1.5 py-0.5 text-[10px] font-semibold text-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage">
                             {grp.age_sex}
                           </span>
                         )}
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                      <div className="flex items-center justify-between gap-2 text-xs text-eucalyptus dark:text-soft-sage">
                         <span className="truncate">
                           {grp.latest_diagnosis || 'No diagnosis recorded'}
                         </span>
-                        <span className="shrink-0 text-[11px] tabular-nums text-slate-400 dark:text-slate-500">
+                        <span className="shrink-0 text-[11px] tabular-nums text-soft-sage dark:text-eucalyptus">
                           {grp.last_visit_date || '—'}
                         </span>
                       </div>
@@ -581,13 +581,13 @@ export default function PastRecordsView({
                           {grp.medications_preview.slice(0, 3).map((med) => (
                             <span
                               key={med}
-                              className="inline-flex max-w-[140px] truncate rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                              className="inline-flex max-w-[140px] truncate rounded-md border border-border-sage bg-canvas-bg px-1.5 py-0.5 text-[10px] font-medium text-eucalyptus dark:border-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage"
                             >
                               {med}
                             </span>
                           ))}
                           {extraMeds > 0 && (
-                            <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                            <span className="rounded-md bg-canvas-bg px-1.5 py-0.5 text-[10px] font-semibold text-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage">
                               +{extraMeds}
                             </span>
                           )}
@@ -595,7 +595,7 @@ export default function PastRecordsView({
                       )}
                     </div>
 
-                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-400 min-[680px]:hidden dark:text-slate-500" />
+                    <ChevronRight className="h-4 w-4 shrink-0 text-soft-sage min-[680px]:hidden dark:text-eucalyptus" />
                   </button>
                 );
               })
@@ -626,22 +626,22 @@ export default function PastRecordsView({
         } min-w-0 touch-pan-y pb-[calc(6.5rem+env(safe-area-inset-bottom))] min-[680px]:col-span-7 min-[680px]:h-[calc(100dvh-6.5rem)] min-[680px]:overflow-y-auto min-[680px]:overscroll-contain min-[680px]:pb-4 min-[680px]:pr-1 lg:col-span-8`}
       >
         {/* Mobile Sticky Native-Style Back Header */}
-        <div className="sticky top-0 z-20 -mx-3 mb-3 flex items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 py-2.5 backdrop-blur-md min-[680px]:hidden dark:border-slate-800 dark:bg-slate-900/95">
+        <div className="sticky top-0 z-20 -mx-3 mb-3 flex items-center justify-between gap-2 border-b border-border-sage bg-crisp-white/95 px-3 py-2.5 backdrop-blur-md min-[680px]:hidden dark:border-eucalyptus dark:bg-deep-evergreen/95">
           <button
             type="button"
             onClick={handleMobileBack}
-            className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm font-semibold text-slate-800 active:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:active:bg-slate-700"
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border border-border-sage bg-canvas-bg px-3 text-sm font-semibold text-forest-ink active:bg-mint-mist dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:active:bg-eucalyptus"
           >
             <ArrowLeft className="h-4 w-4" />
             <span>Back</span>
           </button>
 
           <div className="min-w-0 flex-1 text-center">
-            <h2 className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
+            <h2 className="truncate text-sm font-bold text-forest-ink dark:text-mint-mist">
               {patientDetail?.phone || patientDetail?.patient_name || 'Patient Records'}
             </h2>
             {patientDetail && (
-              <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+              <p className="truncate text-[11px] text-eucalyptus dark:text-soft-sage">
                 {[
                   patientDetail.phone ? patientDetail.patient_name : null,
                   patientDetail.age_sex,
@@ -669,7 +669,7 @@ export default function PastRecordsView({
                   );
                 }
               }}
-              className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl bg-[#1e823b] px-3 text-xs font-bold text-white active:opacity-80"
+              className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl bg-dark-pine px-3 text-xs font-bold text-mint-mist active:opacity-80"
             >
               <FilePlus2 className="h-3.5 w-3.5" />
               <span>+ New Visit</span>
@@ -680,17 +680,17 @@ export default function PastRecordsView({
         </div>
 
         {isLoadingDetail ? (
-          <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white py-16 text-sm text-slate-500 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+          <div className="flex items-center justify-center gap-2 rounded-2xl border border-border-sage bg-crisp-white py-16 text-sm text-eucalyptus shadow-sm dark:border-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage">
             <Loader2 className="h-5 w-5 animate-spin" />
             <span>Loading visit history...</span>
           </div>
         ) : !patientDetail ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center shadow-sm dark:border-slate-700 dark:bg-slate-900">
-            <Stethoscope className="mx-auto mb-2.5 h-9 w-9 text-slate-300 dark:text-slate-600" />
-            <h3 className="text-sm font-bold text-slate-700 dark:text-slate-200">
+          <div className="rounded-2xl border border-dashed border-soft-sage/60 bg-crisp-white px-6 py-16 text-center shadow-sm dark:border-eucalyptus dark:bg-deep-evergreen">
+            <Stethoscope className="mx-auto mb-2.5 h-9 w-9 text-soft-sage dark:text-eucalyptus" />
+            <h3 className="text-sm font-bold text-eucalyptus dark:text-mint-mist">
               Select a patient
             </h3>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            <p className="mt-1 text-xs text-eucalyptus dark:text-soft-sage">
               Choose a patient from the directory to review every saved prescription and copy meds
               to a new visit.
             </p>
@@ -698,29 +698,29 @@ export default function PastRecordsView({
         ) : (
           <div className="space-y-3 min-[680px]:space-y-4">
             {/* Dual-Pane Sticky Patient Header Card */}
-            <div className="hidden flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm min-[680px]:sticky min-[680px]:top-0 min-[680px]:z-10 min-[680px]:flex dark:border-slate-800 dark:bg-slate-900/95 dark:backdrop-blur-md">
+            <div className="hidden flex-wrap items-center justify-between gap-3 rounded-2xl border border-border-sage bg-crisp-white p-4 shadow-sm min-[680px]:sticky min-[680px]:top-0 min-[680px]:z-10 min-[680px]:flex dark:border-eucalyptus dark:bg-deep-evergreen/95 dark:backdrop-blur-md">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   {patientDetail.phone ? (
-                    <span className="inline-flex items-center gap-1.5 text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    <span className="inline-flex items-center gap-1.5 text-base font-bold tabular-nums text-forest-ink dark:text-mint-mist">
                       <Phone className="h-4 w-4 text-[#1e823b] dark:text-emerald-400" />
                       {patientDetail.phone}
                     </span>
                   ) : (
-                    <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                    <span className="rounded bg-canvas-bg px-2 py-0.5 text-xs font-semibold text-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage">
                       No Phone
                     </span>
                   )}
-                  <h2 className="truncate text-sm font-semibold text-slate-700 dark:text-slate-200">
+                  <h2 className="truncate text-sm font-semibold text-eucalyptus dark:text-mint-mist">
                     {patientDetail.patient_name}
                   </h2>
                   {patientDetail.age_sex && (
-                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                    <span className="rounded-md bg-canvas-bg px-2 py-0.5 text-xs font-semibold text-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage">
                       {patientDetail.age_sex}
                     </span>
                   )}
                 </div>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                <p className="mt-0.5 text-xs text-eucalyptus dark:text-soft-sage">
                   {patientDetail.visit_count}{' '}
                   {patientDetail.visit_count === 1 ? 'saved visit' : 'saved visits'} • newest
                   first
@@ -742,7 +742,7 @@ export default function PastRecordsView({
                     }
                   }}
                   title="Copy most recent visit (including diagnosis & Rx) into a new visit dated today"
-                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-[#1e823b] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#17692f]"
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-dark-pine px-3.5 py-2 text-xs font-bold text-mint-mist transition hover:bg-deep-evergreen"
                 >
                   <FilePlus2 className="h-4 w-4" />
                   <span>+ New Visit</span>
@@ -757,7 +757,7 @@ export default function PastRecordsView({
                       patientDetail.age_sex
                     )
                   }
-                  className="inline-flex min-h-[40px] shrink-0 items-center rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  className="inline-flex min-h-[40px] shrink-0 items-center rounded-xl border border-soft-sage/60 bg-crisp-white px-3 py-2 text-xs font-semibold text-eucalyptus transition hover:bg-canvas-bg dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:hover:bg-eucalyptus"
                 >
                   Blank
                 </button>
@@ -778,17 +778,17 @@ export default function PastRecordsView({
                 return (
                   <article
                     key={visit.id}
-                    className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
+                    className="overflow-hidden rounded-2xl border border-border-sage bg-crisp-white shadow-sm dark:border-eucalyptus dark:bg-deep-evergreen"
                   >
                     <button
                       type="button"
                       onClick={() => toggleVisitExpanded(visit.id)}
-                      className="flex min-h-[56px] w-full items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/80 px-4 py-3 text-left transition hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-800/60 dark:hover:bg-slate-800"
+                      className="flex min-h-[56px] w-full items-center justify-between gap-3 border-b border-border-sage bg-canvas-bg/80 px-4 py-3 text-left transition hover:bg-canvas-bg/80 dark:border-eucalyptus dark:bg-deep-evergreen/60 dark:hover:bg-deep-evergreen"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="inline-flex items-center gap-1 text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                            <Calendar className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                          <span className="inline-flex items-center gap-1 text-sm font-bold tabular-nums text-forest-ink dark:text-mint-mist">
+                            <Calendar className="h-3.5 w-3.5 text-eucalyptus dark:text-soft-sage" />
                             {visitDate}
                           </span>
                           <span
@@ -796,23 +796,23 @@ export default function PastRecordsView({
                           >
                             {visit.overall_confidence}
                           </span>
-                          <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                          <span className="text-[11px] text-soft-sage dark:text-eucalyptus">
                             #{visit.id}
                           </span>
                           {visit.follow_up?.follow_up_date && (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300">
+                            <span className="inline-flex items-center gap-1 rounded-full border border-soft-sage/40 bg-mint-mist px-2 py-0.5 text-[10px] font-bold text-eucalyptus dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist">
                               Follow-Up:{' '}
                               {formatFollowUpPreview(visit.follow_up.follow_up_date, todayStr).formatted}
                             </span>
                           )}
                         </div>
                         {doctorLabel && (
-                          <p className="mt-0.5 truncate text-xs text-slate-600 dark:text-slate-400">
+                          <p className="mt-0.5 truncate text-xs text-eucalyptus dark:text-soft-sage">
                             {doctorLabel}
                           </p>
                         )}
                         {!isExpanded && visit.clinical.diagnosis && (
-                          <p className="mt-0.5 truncate text-xs font-medium text-slate-700 dark:text-slate-300">
+                          <p className="mt-0.5 truncate text-xs font-medium text-eucalyptus dark:text-soft-sage">
                             Dx: {visit.clinical.diagnosis} • {visit.medications.length}{' '}
                             {visit.medications.length === 1 ? 'med' : 'meds'}
                           </p>
@@ -820,9 +820,9 @@ export default function PastRecordsView({
                       </div>
 
                       {isExpanded ? (
-                        <ChevronUp className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+                        <ChevronUp className="h-4 w-4 shrink-0 text-eucalyptus dark:text-soft-sage" />
                       ) : (
-                        <ChevronDown className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+                        <ChevronDown className="h-4 w-4 shrink-0 text-eucalyptus dark:text-soft-sage" />
                       )}
                     </button>
 
@@ -832,21 +832,21 @@ export default function PastRecordsView({
                           visit.clinical.diagnosis.trim()) && (
                           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                             {visit.clinical.vitals_and_complaints.trim() && (
-                              <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800/70">
-                                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                              <div className="rounded-xl bg-canvas-bg p-3 dark:bg-deep-evergreen/70">
+                                <div className="text-[10px] font-bold uppercase tracking-wider text-eucalyptus dark:text-soft-sage">
                                   Vitals &amp; Complaints
                                 </div>
-                                <p className="mt-1 whitespace-pre-wrap text-sm text-slate-800 dark:text-slate-200">
+                                <p className="mt-1 whitespace-pre-wrap text-sm text-forest-ink dark:text-mint-mist">
                                   {visit.clinical.vitals_and_complaints}
                                 </p>
                               </div>
                             )}
                             {visit.clinical.diagnosis.trim() && (
-                              <div className="rounded-xl bg-blue-50/60 p-3 dark:bg-blue-950/40">
-                                <div className="text-[10px] font-bold uppercase tracking-wider text-blue-700 dark:text-blue-300">
+                              <div className="rounded-xl bg-mint-mist/60 p-3 dark:bg-deep-evergreen/70">
+                                <div className="text-[10px] font-bold uppercase tracking-wider text-eucalyptus dark:text-mint-mist">
                                   Diagnosis
                                 </div>
-                                <p className="mt-1 whitespace-pre-wrap text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                <p className="mt-1 whitespace-pre-wrap text-sm font-semibold text-forest-ink dark:text-mint-mist">
                                   {visit.clinical.diagnosis}
                                 </p>
                               </div>
@@ -855,26 +855,26 @@ export default function PastRecordsView({
                         )}
 
                         <div>
-                          <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                          <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-eucalyptus dark:text-soft-sage">
                             <Pill className="h-3.5 w-3.5 text-[#1e823b] dark:text-emerald-400" />
                             <span>Medications ({visit.medications.length})</span>
                           </div>
                           {visit.medications.length === 0 ? (
-                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                            <p className="text-xs text-eucalyptus dark:text-soft-sage">
                               No medications recorded.
                             </p>
                           ) : (
-                            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+                            <div className="overflow-x-auto rounded-xl border border-border-sage dark:border-eucalyptus">
                               <table className="w-full min-w-[420px] border-collapse text-left text-xs">
                                 <thead>
-                                  <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
+                                  <tr className="border-b border-border-sage bg-canvas-bg text-[10px] font-bold uppercase tracking-wider text-eucalyptus dark:border-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage">
                                     <th className="px-3 py-2">Medicine</th>
                                     <th className="px-3 py-2">Dose / Freq</th>
                                     <th className="px-3 py-2">Timing</th>
                                     <th className="px-3 py-2">Duration</th>
                                   </tr>
                                 </thead>
-                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                <tbody className="divide-y divide-border-sage dark:divide-eucalyptus">
                                   {visit.medications.map((med, idx) => {
                                     const title = [med.form, med.name, med.strength]
                                       .filter((part) => Boolean(part && part.trim()))
@@ -885,27 +885,27 @@ export default function PastRecordsView({
                                     return (
                                       <tr key={idx} className="align-top">
                                         <td className="px-3 py-2">
-                                          <div className="font-semibold text-slate-900 dark:text-slate-100">
+                                          <div className="font-semibold text-forest-ink dark:text-mint-mist">
                                             {title || med.name}
                                           </div>
                                           {med.generic_composition && (
-                                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                            <div className="text-[11px] text-eucalyptus dark:text-soft-sage">
                                               {med.generic_composition}
                                             </div>
                                           )}
                                           {med.instructions && (
-                                            <div className="mt-0.5 text-[11px] italic text-slate-600 dark:text-slate-300">
+                                            <div className="mt-0.5 text-[11px] italic text-eucalyptus dark:text-soft-sage">
                                               {med.instructions}
                                             </div>
                                           )}
                                         </td>
-                                        <td className="px-3 py-2 text-slate-800 dark:text-slate-200">
+                                        <td className="px-3 py-2 text-forest-ink dark:text-mint-mist">
                                           {doseFreq || '—'}
                                         </td>
-                                        <td className="px-3 py-2 text-slate-700 dark:text-slate-300">
+                                        <td className="px-3 py-2 text-eucalyptus dark:text-soft-sage">
                                           {med.timing || '—'}
                                         </td>
-                                        <td className="px-3 py-2 text-slate-700 dark:text-slate-300">
+                                        <td className="px-3 py-2 text-eucalyptus dark:text-soft-sage">
                                           {med.duration || '—'}
                                         </td>
                                       </tr>
@@ -919,14 +919,14 @@ export default function PastRecordsView({
 
                         {visit.investigations_ordered.length > 0 && (
                           <div>
-                            <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-eucalyptus dark:text-soft-sage">
                               Investigations Ordered
                             </div>
                             <div className="flex flex-wrap gap-1.5">
                               {visit.investigations_ordered.map((inv, idx) => (
                                 <span
                                   key={`${inv}-${idx}`}
-                                  className="rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                                  className="rounded-full border border-border-sage bg-canvas-bg px-2.5 py-0.5 text-xs font-medium text-forest-ink dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist"
                                 >
                                   {inv}
                                 </span>
@@ -936,23 +936,23 @@ export default function PastRecordsView({
                         )}
 
                         {visit.advice_and_followup.trim() && (
-                          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 dark:border-slate-700 dark:bg-slate-800/50">
-                            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          <div className="rounded-xl border border-border-sage bg-canvas-bg/60 p-3 dark:border-eucalyptus dark:bg-deep-evergreen/50">
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-eucalyptus dark:text-soft-sage">
                               Advice &amp; Follow-Up
                             </div>
-                            <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-slate-800 dark:text-slate-200">
+                            <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-forest-ink dark:text-mint-mist">
                               {visit.advice_and_followup}
                             </p>
                           </div>
                         )}
 
                         {/* Uncramped Visit Action Buttons */}
-                        <div className="space-y-2 border-t border-slate-100 pt-3 min-[680px]:flex min-[680px]:flex-wrap min-[680px]:items-center min-[680px]:gap-2 min-[680px]:space-y-0 dark:border-slate-800">
+                        <div className="space-y-2 border-t border-border-sage pt-3 min-[680px]:flex min-[680px]:flex-wrap min-[680px]:items-center min-[680px]:gap-2 min-[680px]:space-y-0 dark:border-eucalyptus">
                           <div className="grid grid-cols-1 gap-2 min-[390px]:grid-cols-2 min-[680px]:contents">
                             <button
                               type="button"
                               onClick={() => onCopyToNewRx(visit, 'all')}
-                              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#1e823b] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#17692f]"
+                              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-dark-pine px-3.5 py-2 text-xs font-bold text-mint-mist transition hover:bg-deep-evergreen"
                             >
                               <Copy className="h-3.5 w-3.5 shrink-0" />
                               <span>Copy All to New Rx</span>
@@ -961,7 +961,7 @@ export default function PastRecordsView({
                             <button
                               type="button"
                               onClick={() => onCopyToNewRx(visit, 'meds_and_dx')}
-                              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-800 transition hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200 dark:hover:bg-blue-950"
+                              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-soft-sage bg-mint-mist px-3.5 py-2 text-xs font-bold text-forest-ink transition hover:bg-mint-mist dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:hover:bg-dark-pine"
                             >
                               <Pill className="h-3.5 w-3.5 shrink-0" />
                               <span>Copy Meds &amp; Dx</span>
@@ -972,7 +972,7 @@ export default function PastRecordsView({
                             <button
                               type="button"
                               onClick={() => onEditRecord(visit)}
-                              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 min-[680px]:flex-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-soft-sage/60 bg-crisp-white px-3 py-2 text-xs font-semibold text-eucalyptus transition hover:bg-canvas-bg min-[680px]:flex-none dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:hover:bg-eucalyptus"
                             >
                               <Pencil className="h-3.5 w-3.5 shrink-0" />
                               <span>Edit / Print</span>
@@ -984,7 +984,7 @@ export default function PastRecordsView({
                                   type="button"
                                   disabled={deletingId === visit.id}
                                   onClick={() => void handleDeleteVisit(visit.id)}
-                                  className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-red-600 px-3 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-60"
+                                  className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-red-600 px-3 py-2 text-xs font-bold text-mint-mist hover:bg-red-700 disabled:opacity-60"
                                 >
                                   {deletingId === visit.id && (
                                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -994,7 +994,7 @@ export default function PastRecordsView({
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteId(null)}
-                                  className="inline-flex min-h-[44px] items-center rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                                  className="inline-flex min-h-[44px] items-center rounded-xl border border-soft-sage/60 bg-crisp-white px-3 py-2 text-xs font-semibold text-eucalyptus hover:bg-canvas-bg dark:border-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage dark:hover:bg-eucalyptus"
                                 >
                                   Cancel
                                 </button>
@@ -1004,7 +1004,7 @@ export default function PastRecordsView({
                                 type="button"
                                 onClick={() => setConfirmDeleteId(visit.id)}
                                 aria-label={`Delete visit ${visit.id}`}
-                                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-600 transition hover:border-red-300 hover:bg-red-50 min-[680px]:ml-auto dark:border-slate-700 dark:bg-slate-800 dark:text-red-400 dark:hover:border-red-800 dark:hover:bg-red-950/40"
+                                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border border-border-sage bg-crisp-white px-3.5 py-2 text-xs font-semibold text-red-600 transition hover:border-red-300 hover:bg-red-50 min-[680px]:ml-auto dark:border-eucalyptus dark:bg-deep-evergreen dark:text-red-400 dark:hover:border-red-800 dark:hover:bg-red-950/40"
                               >
                                 <Trash2 className="h-3.5 w-3.5 shrink-0" />
                                 <span>Delete</span>
@@ -1028,7 +1028,7 @@ export default function PastRecordsView({
           type="button"
           onClick={handleScrollToTop}
           aria-label="Scroll to top"
-          className="fixed bottom-20 right-4 z-30 inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-slate-300 bg-white/95 px-3.5 py-2 text-xs font-bold text-slate-800 shadow-lg backdrop-blur-md transition hover:bg-slate-50 min-[680px]:bottom-6 dark:border-slate-700 dark:bg-slate-800/95 dark:text-slate-100"
+          className="fixed bottom-20 right-4 z-30 inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-soft-sage/60 bg-crisp-white/95 px-3.5 py-2 text-xs font-bold text-forest-ink shadow-lg backdrop-blur-md transition hover:bg-canvas-bg min-[680px]:bottom-6 dark:border-eucalyptus dark:bg-deep-evergreen/95 dark:text-mint-mist"
         >
           <ArrowUp className="h-3.5 w-3.5" />
           <span>Top</span>

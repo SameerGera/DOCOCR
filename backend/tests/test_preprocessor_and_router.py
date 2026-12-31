@@ -850,6 +850,7 @@ def test_extract_endpoint_returns_request_id_and_trace_headers(
 
     monkeypatch.setenv("DB_PATH", str(tmp_path / "trace.db"))
     monkeypatch.setenv("FERNET_KEY_FILE", str(tmp_path / ".fernet.key"))
+    monkeypatch.setenv("LLM_API_KEY", "server-side-test-llm-key")
     monkeypatch.delenv("VERCEL", raising=False)
     monkeypatch.delenv("TURSO_DATABASE_URL", raising=False)
     monkeypatch.delenv("TURSO_AUTH_TOKEN", raising=False)
@@ -875,7 +876,7 @@ def test_extract_endpoint_returns_request_id_and_trace_headers(
 
         res = client.post(
             "/api/v1/prescriptions/extract",
-            headers={"X-LLM-API-Key": "AIzaSyTraceTestKey1234", "X-LLM-Provider": "gemini"},
+            headers={},
             files={"file": ("rx.png", _make_rgb_png(1200, 900), "image/png")},
         )
         assert res.status_code == 200

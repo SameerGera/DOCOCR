@@ -29,12 +29,10 @@ import {
   RotateCcw,
   Save,
   ScanLine,
-  Settings2,
   SlidersHorizontal,
   Sparkles,
   Sun,
   Undo2,
-  User,
   Users,
   X,
 } from 'lucide-react';
@@ -42,7 +40,6 @@ import {
   ApiError,
   changePassword,
   extractPrescription,
-  getApiKeySettings,
   getCurrentUser,
   getHealthStatus,
   getPrintSettings,
@@ -51,22 +48,21 @@ import {
   listPatients,
   logoutAccount,
   lookupPatientByPhone,
-  saveApiKey,
   savePrescription,
   savePrintSettings,
   setOnAuthRequired,
-  testApiKey,
   updatePrescription,
 } from './api/client';
-import ApiKeyBar, { OPENROUTER_DEFAULT_BASE_URL } from './components/ApiKeyBar';
 import AuthScreen from './components/AuthScreen';
 import CorrectionsModal from './components/CorrectionsModal';
 import FollowUpDateBar from './components/FollowUpDateBar';
 import MedicationList from './components/MedicationList';
 import PastRecordsView from './components/PastRecordsView';
 import PrintSettingsModal, { getPaperDimensionsMm } from './components/PrintSettingsModal';
+import LetterheadPreview from './components/LetterheadPreview';
 import PrintView from './components/PrintView';
 import ScanViewer from './components/ScanViewer';
+import SukhSaansMark from './components/SukhSaansMark';
 import { useTheme } from './hooks/useTheme';
 import {
   addDaysLocal,
@@ -93,14 +89,11 @@ import {
   type AppliedAutoFix,
   type FollowUpInfo,
   type HealthStatus,
-  type MaskedProviderSetting,
   type OcrCorrectionInput,
   type PatientVisitsResponse,
   type PrescriptionExtractionResponse,
   type PrescriptionRecord,
   type PrintSettings,
-  type ProviderType,
-  type SaveApiKeyResponse,
   type UserPublic,
 } from './types/prescription';
 
@@ -135,23 +128,6 @@ function readInitialSkipSundays(): boolean {
   }
 }
 
-function formatShortModelName(rawModel: string): string {
-  const cleaned = rawModel.trim();
-  if (!cleaned) {
-    return '';
-  }
-  const leaf = cleaned.includes('/') ? cleaned.split('/').pop() ?? cleaned : cleaned;
-  return leaf
-    .split('-')
-    .map((part) => {
-      const lower = part.toLowerCase();
-      if (lower === 'gpt') return 'GPT';
-      if (/^\d/.test(part)) return part;
-      return part.charAt(0).toUpperCase() + part.slice(1);
-    })
-    .join(' ');
-}
-
 function vibrateLight(): void {
   try {
     navigator.vibrate?.(10);
@@ -180,9 +156,9 @@ function formatApiErrorMessage(err: unknown): string {
       case 0:
         return err.message || 'Network error: unable to reach the server.';
       case 400:
-        return err.message || 'No API key saved for the selected provider.';
+        return err.message || 'The scan request could not be processed.';
       case 401:
-        return err.message || 'Invalid or unauthorized API key.';
+        return err.message || 'Please sign in to continue.';
       case 413:
         return err.message || 'Image is too large (maximum 15 MB).';
       case 422:
@@ -226,7 +202,6 @@ export default function App() {
 
   // Top-level navigation tab & menus
   const [activeTab, setActiveTab] = useState<AppTab>('editor');
-  const [aiModalOpen, setAiModalOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const [patientCount, setPatientCount] = useState<number>(0);
@@ -234,17 +209,9 @@ export default function App() {
   const [recordsInitialKey, setRecordsInitialKey] = useState<string | null>(null);
   const [phoneMatch, setPhoneMatch] = useState<PatientVisitsResponse | null>(null);
 
-  // Provider & encrypted key vault metadata (keys are never stored in browser storage)
-  const [provider, setProvider] = useState<ProviderType>('gemini');
-  const [modelName, setModelName] = useState<string>('');
-  const [baseUrl, setBaseUrl] = useState<string>(OPENROUTER_DEFAULT_BASE_URL);
-  const [savedProviders, setSavedProviders] = useState<MaskedProviderSetting[]>([]);
-  const [settingsLoaded, setSettingsLoaded] = useState(false);
-  const [isSavingKey, setIsSavingKey] = useState(false);
-  const [isTestingKey, setIsTestingKey] = useState(false);
-
   // Scan state
   const [scanFile, setScanFile] = useState<File | null>(null);
+  const [previewMode, setPreviewMode] = useState<'scanned' | 'letterhead'>('scanned');
   const [thumbnailUrl, setThumbnailUrl] = useState<string>('');
   const [useRearCamera, setUseRearCamera] = useState(true);
   const [lastScanTiming, setLastScanTiming] = useState<{
@@ -346,16 +313,10 @@ export default function App() {
   const clearSessionState = useCallback(() => {
     setCurrentUser(null);
     setActiveTab('editor');
-    setAiModalOpen(false);
     setAccountMenuOpen(false);
     setPatientCount(0);
     setRecordsInitialKey(null);
     setPhoneMatch(null);
-    setProvider('gemini');
-    setModelName('');
-    setBaseUrl(OPENROUTER_DEFAULT_BASE_URL);
-    setSavedProviders([]);
-    setSettingsLoaded(false);
     setScanFile(null);
     setThumbnailUrl('');
     setLastScanTiming(null);
@@ -400,27 +361,8 @@ export default function App() {
 
   const loadInitialSettings = useCallback(async () => {
     try {
-      const [data, savedPrint] = await Promise.all([
-        getApiKeySettings(),
-        getPrintSettings().catch(() => DEFAULT_PRINT_SETTINGS),
-      ]);
-      setSavedProviders(data.providers);
+      const savedPrint = await getPrintSettings().catch(() => DEFAULT_PRINT_SETTINGS);
       setPrintSettings(savedPrint);
-      const chosenProvider = data.active_provider;
-      if (chosenProvider) {
-        setProvider(chosenProvider);
-        const match = data.providers.find((entry) => entry.provider === chosenProvider);
-        if (match) {
-          setModelName(match.model_name);
-          if (chosenProvider === 'openrouter') {
-            setBaseUrl(match.base_url || OPENROUTER_DEFAULT_BASE_URL);
-          }
-        } else {
-          setModelName('');
-        }
-      } else {
-        setModelName('');
-      }
       void refreshPatientCount();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401 && err.code === 'AUTH_REQUIRED') {
@@ -428,8 +370,6 @@ export default function App() {
         return;
       }
       showToast('error', formatApiErrorMessage(err));
-    } finally {
-      setSettingsLoaded(true);
     }
   }, [showToast, refreshPatientCount, clearSessionState]);
 
@@ -627,13 +567,17 @@ export default function App() {
       try {
         health = await getHealthStatus();
         setHealthStatus(health);
-        setRegistrationCodeRequired(Boolean(health.registration_code_required));
+        setRegistrationCodeRequired(
+          health.registration_code_required === undefined
+            ? true
+            : Boolean(health.registration_code_required)
+        );
       } catch {
         setHealthStatus(null);
       }
 
-      if (health && !health.ready) {
-        setSettingsLoaded(true);
+      const healthReady = Boolean(health && (health.ready ?? health.status === 'ok'));
+      if (health && !healthReady) {
         return;
       }
 
@@ -641,11 +585,8 @@ export default function App() {
       if (user) {
         setCurrentUser(user);
         await loadInitialSettings();
-      } else {
-        setSettingsLoaded(true);
       }
     } catch (err) {
-      setSettingsLoaded(true);
       setBootError(formatApiErrorMessage(err));
     } finally {
       setAuthChecking(false);
@@ -661,11 +602,6 @@ export default function App() {
     (user: UserPublic) => {
       setCurrentUser(user);
       setActiveTab('editor');
-      setProvider('gemini');
-      setSettingsLoaded(false);
-      setSavedProviders([]);
-      setModelName('');
-      setBaseUrl(OPENROUTER_DEFAULT_BASE_URL);
       setRecordsRefreshKey((prev) => prev + 1);
       vibrateLight();
       void loadInitialSettings();
@@ -798,7 +734,6 @@ export default function App() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setAccountMenuOpen(false);
-        setAiModalOpen(false);
       }
     };
     document.addEventListener('mousedown', onPointerDown);
@@ -808,85 +743,6 @@ export default function App() {
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [accountMenuOpen]);
-
-  const savedSettingForProvider = savedProviders.find((entry) => entry.provider === provider);
-
-  const handleProviderChange = (nextProvider: ProviderType) => {
-    setProvider(nextProvider);
-    const match = savedProviders.find((entry) => entry.provider === nextProvider);
-    setModelName(match?.model_name || '');
-    if (nextProvider === 'openrouter') {
-      setBaseUrl(match?.base_url || OPENROUTER_DEFAULT_BASE_URL);
-    }
-  };
-
-  const handleSavedSettingUpdate = useCallback((updated: MaskedProviderSetting) => {
-    setSavedProviders((prev) => {
-      const filtered = prev.filter((item) => item.provider !== updated.provider);
-      const normalizedPrev = updated.is_active
-        ? filtered.map((item) => ({ ...item, is_active: false }))
-        : filtered;
-      return [...normalizedPrev, updated];
-    });
-  }, []);
-
-  const handleSavedSettingDelete = useCallback((deletedProvider: ProviderType) => {
-    setSavedProviders((prev) => prev.filter((item) => item.provider !== deletedProvider));
-  }, []);
-
-  const handleSaveKey = async (apiKey: string): Promise<SaveApiKeyResponse | null> => {
-    setIsSavingKey(true);
-    try {
-      const saved = await saveApiKey({
-        provider,
-        api_key: apiKey,
-        model_name: modelName.trim() || undefined,
-        base_url:
-          provider === 'openrouter' ? baseUrl.trim() || OPENROUTER_DEFAULT_BASE_URL : undefined,
-        set_active: true,
-        verify: true,
-      });
-      handleSavedSettingUpdate(saved);
-      setModelName(saved.model_name);
-      if (saved.provider === 'openrouter') {
-        setBaseUrl(saved.base_url || OPENROUTER_DEFAULT_BASE_URL);
-      }
-      vibrateLight();
-      showToast(
-        'success',
-        `Saved API key for ${saved.provider} (${saved.masked_key}) using ${saved.model_name}.`
-      );
-      return saved;
-    } catch (err) {
-      showToast('error', formatApiErrorMessage(err));
-      return null;
-    } finally {
-      setIsSavingKey(false);
-    }
-  };
-
-  const handleTestKey = async (apiKey?: string) => {
-    setIsTestingKey(true);
-    try {
-      const result = await testApiKey({
-        provider,
-        api_key: apiKey,
-        model_name: modelName.trim() || undefined,
-        base_url:
-          provider === 'openrouter' ? baseUrl.trim() || OPENROUTER_DEFAULT_BASE_URL : undefined,
-      });
-      if (result.ok) {
-        vibrateLight();
-        showToast('success', `${result.message} (${result.model_name}).`);
-      } else {
-        showToast('error', result.message || 'API key verification failed.');
-      }
-    } catch (err) {
-      showToast('error', formatApiErrorMessage(err));
-    } finally {
-      setIsTestingKey(false);
-    }
-  };
 
   const runExtraction = useCallback(
     async (file: File) => {
@@ -915,10 +771,6 @@ export default function App() {
         const compressedFile = await compressPrescriptionImage(file, 'deep');
         setScanStage(2);
         const { data: extracted, meta } = await extractPrescription(compressedFile, {
-          provider,
-          model_name: modelName.trim() || undefined,
-          base_url:
-            provider === 'openrouter' ? baseUrl.trim() || OPENROUTER_DEFAULT_BASE_URL : undefined,
           read_mode: 'deep',
         });
         const totalMs = Math.max(0, Math.round(performance.now() - startedAt));
@@ -967,10 +819,11 @@ export default function App() {
           showToast('success', `Prescription extracted successfully${autoFixNote}.`);
         }
       } catch (err) {
+        const scanUnavailable = err instanceof ApiError && err.status === 503;
         const retryable = err instanceof ApiError && (err.status === 503 || err.status === 504);
         showToast(
           'error',
-          formatApiErrorMessage(err),
+          scanUnavailable ? 'Scanning service temporarily unavailable' : formatApiErrorMessage(err),
           retryable
             ? () => {
                 dismissToast();
@@ -983,7 +836,7 @@ export default function App() {
         setIsScanning(false);
       }
     },
-    [provider, modelName, baseUrl, showToast, dismissToast, syncedTodayStr, skipSundays]
+    [showToast, dismissToast, syncedTodayStr, skipSundays]
   );
 
   const handleRescanRotated = useCallback(
@@ -1635,91 +1488,91 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className="flex min-h-dvh flex-col items-center justify-center gap-3 bg-zinc-50 text-zinc-600 dark:bg-zinc-950 dark:text-zinc-400">
-        <div className="flex h-10 w-10 animate-pulse items-center justify-center rounded-xl bg-teal-600 text-white shadow-sm">
-          <ScanLine className="h-5 w-5" />
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-3 bg-canvas-bg text-eucalyptus dark:bg-forest-ink dark:text-soft-sage">
+        <div className="flex h-10 w-10 animate-pulse items-center justify-center rounded-xl bg-dark-pine text-mint-mist shadow-sm">
+          <SukhSaansMark size={20} />
         </div>
         <p className="text-xs font-medium">Checking session...</p>
       </div>
     );
   }
 
-  if (healthStatus && !healthStatus.ready) {
+  if (healthStatus && !(healthStatus.ready ?? healthStatus.status === 'ok')) {
     return (
-      <div className="flex min-h-dvh flex-col items-center justify-center bg-zinc-50 px-4 py-8 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-        <div className="w-full max-w-md space-y-4 rounded-xl border border-red-200 bg-white p-6 shadow-lg dark:border-red-500/30 dark:bg-[#111113]">
+      <div className="flex min-h-dvh flex-col items-center justify-center bg-canvas-bg px-4 py-8 text-forest-ink dark:bg-forest-ink dark:text-mint-mist">
+        <div className="w-full max-w-md space-y-4 rounded-xl border border-red-200 bg-crisp-white p-6 shadow-lg dark:border-red-500/30 dark:bg-dark-pine">
           <div className="flex items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-600 text-white">
               <AlertTriangle className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+              <h1 className="text-base font-semibold text-forest-ink dark:text-mint-mist">
                 Deployment Blocked — Missing Required Server Setup
               </h1>
-              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+              <p className="mt-0.5 text-xs text-eucalyptus dark:text-soft-sage">
                 Production refuses to fall back to temporary storage so patient records &amp; accounts are never lost.
               </p>
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-900">
-              <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+            <div className="rounded-lg border border-border-sage bg-canvas-bg px-2.5 py-2 dark:border-eucalyptus dark:bg-deep-evergreen">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-eucalyptus dark:text-soft-sage">
                 Environment
               </div>
-              <div className="font-semibold capitalize text-zinc-900 dark:text-zinc-100">
-                {healthStatus.environment}
+              <div className="font-semibold capitalize text-forest-ink dark:text-mint-mist">
+                {healthStatus.environment ?? 'production'}
               </div>
             </div>
-            <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-900">
-              <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+            <div className="rounded-lg border border-border-sage bg-canvas-bg px-2.5 py-2 dark:border-eucalyptus dark:bg-deep-evergreen">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-eucalyptus dark:text-soft-sage">
                 Database Mode
               </div>
               <div
                 className={`font-semibold capitalize ${
-                  healthStatus.db_mode === 'unconfigured'
+                  healthStatus.db_mode === 'unconfigured' || !healthStatus.db_mode
                     ? 'text-red-600 dark:text-red-400'
-                    : 'text-teal-700 dark:text-teal-400'
+                    : 'text-eucalyptus dark:text-soft-sage'
                 }`}
               >
-                {healthStatus.db_mode}
+                {healthStatus.db_mode ?? 'unavailable'}
               </div>
             </div>
-            <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-900">
-              <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+            <div className="rounded-lg border border-border-sage bg-canvas-bg px-2.5 py-2 dark:border-eucalyptus dark:bg-deep-evergreen">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-eucalyptus dark:text-soft-sage">
                 DB Ready
               </div>
               <div
                 className={`font-semibold ${
                   healthStatus.db_ready
-                    ? 'text-teal-700 dark:text-teal-400'
+                    ? 'text-eucalyptus dark:text-soft-sage'
                     : 'text-red-600 dark:text-red-400'
                 }`}
               >
                 {healthStatus.db_ready ? 'Connected' : 'Disconnected'}
               </div>
             </div>
-            <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-900">
-              <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+            <div className="rounded-lg border border-border-sage bg-canvas-bg px-2.5 py-2 dark:border-eucalyptus dark:bg-deep-evergreen">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-eucalyptus dark:text-soft-sage">
                 Encryption Key
               </div>
               <div
                 className={`font-semibold capitalize ${
-                  healthStatus.fernet_source === 'missing'
+                  healthStatus.fernet_source === 'missing' || !healthStatus.fernet_source
                     ? 'text-red-600 dark:text-red-400'
-                    : 'text-teal-700 dark:text-teal-400'
+                    : 'text-eucalyptus dark:text-soft-sage'
                 }`}
               >
-                {healthStatus.fernet_source}
+                {healthStatus.fernet_source ?? 'unavailable'}
               </div>
             </div>
           </div>
 
-          {healthStatus.missing_requirements.length > 0 && (
+          {(healthStatus.missing_requirements?.length ?? 0) > 0 && (
             <div className="space-y-1.5 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-900 dark:border-red-500/25 dark:bg-red-500/10 dark:text-red-200">
               <div className="font-semibold">Missing Requirements:</div>
               <ul className="list-disc space-y-1 pl-4 font-mono text-[11px]">
-                {healthStatus.missing_requirements.map((item, idx) => (
+                {(healthStatus.missing_requirements ?? []).map((item, idx) => (
                   <li key={idx}>{item}</li>
                 ))}
               </ul>
@@ -1733,14 +1586,14 @@ export default function App() {
             </div>
           )}
 
-          <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-            Add these in <span className="font-medium text-zinc-900 dark:text-zinc-200">Vercel → Project Settings → Environment Variables (Production)</span>, then <span className="font-medium text-zinc-900 dark:text-zinc-200">Redeploy</span>.
+          <p className="text-xs leading-relaxed text-eucalyptus dark:text-soft-sage">
+            Add these in <span className="font-medium text-forest-ink dark:text-mint-mist">Vercel → Project Settings → Environment Variables (Production)</span>, then <span className="font-medium text-forest-ink dark:text-mint-mist">Redeploy</span>.
           </p>
 
           <button
             type="button"
             onClick={() => void runBootCheck()}
-            className="inline-flex min-h-[42px] w-full items-center justify-center rounded-lg bg-teal-600 px-4 text-sm font-medium text-white transition hover:bg-teal-500"
+            className="inline-flex min-h-[42px] w-full items-center justify-center rounded-lg bg-dark-pine px-4 text-sm font-medium text-mint-mist transition hover:bg-eucalyptus"
           >
             Retry Connection
           </button>
@@ -1751,17 +1604,17 @@ export default function App() {
 
   if (bootError && !currentUser) {
     return (
-      <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-zinc-50 px-4 text-center text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-        <div className="w-full max-w-sm space-y-3 rounded-xl border border-zinc-200 bg-white p-6 shadow-xs dark:border-zinc-800/80 dark:bg-[#111113]">
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-canvas-bg px-4 text-center text-forest-ink dark:bg-forest-ink dark:text-mint-mist">
+        <div className="w-full max-w-sm space-y-3 rounded-xl border border-border-sage bg-crisp-white p-6 shadow-xs dark:border-eucalyptus/80 dark:bg-dark-pine">
           <AlertCircle className="mx-auto h-8 w-8 text-amber-500" />
           <h1 className="text-base font-semibold">Connection issue</h1>
-          <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+          <p className="text-xs leading-relaxed text-eucalyptus dark:text-soft-sage">
             {bootError}
           </p>
           <button
             type="button"
             onClick={() => void runBootCheck()}
-            className="inline-flex min-h-[42px] w-full items-center justify-center rounded-lg bg-teal-600 px-4 text-sm font-medium text-white transition hover:bg-teal-500"
+            className="inline-flex min-h-[42px] w-full items-center justify-center rounded-lg bg-dark-pine px-4 text-sm font-medium text-mint-mist transition hover:bg-eucalyptus"
           >
             Retry
           </button>
@@ -1782,253 +1635,166 @@ export default function App() {
   }
 
   const accountLabel = currentUser.display_name?.trim() || `@${currentUser.username}`;
-  const hasActiveValidKey = Boolean(savedSettingForProvider && !savedSettingForProvider.needs_resave);
-  const aiPillLabel = hasActiveValidKey
-    ? formatShortModelName(modelName || savedSettingForProvider?.model_name || provider)
-    : 'Configure AI';
-
+  const accountInitials = (() => {
+    const source = (currentUser.display_name || currentUser.username || '').trim();
+    const parts = source.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
+    }
+    return source.slice(0, 2).toUpperCase() || 'SS';
+  })();
+  const accountShortName = accountLabel.replace(/^@/, '').split(/\s+/)[0] || accountLabel;
   return (
     <MotionConfig reducedMotion="user">
       <div
         onTouchStart={handleWorkspaceTouchStart}
         onTouchEnd={handleWorkspaceTouchEnd}
-        className="min-h-dvh w-full max-w-full overflow-x-clip bg-zinc-50 px-3 pb-[calc(6.5rem+env(safe-area-inset-bottom))] pt-3 text-zinc-900 min-[680px]:px-4 min-[680px]:pb-8 min-[680px]:pt-4 lg:px-6 dark:bg-zinc-950 dark:text-zinc-100 print:hidden"
+        className="min-h-dvh w-full max-w-full overflow-x-clip bg-canvas-bg pb-[calc(6.5rem+env(safe-area-inset-bottom))] text-forest-ink min-[680px]:pb-8 dark:bg-forest-ink dark:text-mint-mist print:hidden"
       >
-        {/* Compact Mobile Top Bar (< 680px: phones & Z Fold cover screen) */}
-        <header className="mx-auto mb-3 flex w-full max-w-xl items-center justify-between gap-2 min-[680px]:hidden">
-          <div className="flex min-w-0 items-center gap-2">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-600 text-white">
-              <ScanLine className="h-4 w-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-sm font-semibold leading-tight text-zinc-900 dark:text-zinc-100">
-                Rx Digitizer
+        <header className="sticky top-0 z-30 w-full border-b border-border-sage bg-crisp-white/85 backdrop-blur-md transition-colors duration-200 dark:border-eucalyptus dark:bg-dark-pine/85">
+          <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-3 px-4 min-[680px]:gap-4 min-[680px]:px-5">
+            <div className="flex shrink-0 items-center gap-3">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-dark-pine text-mint-mist dark:bg-mint-mist dark:text-forest-ink">
+                <SukhSaansMark size={20} />
               </div>
-              <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
-                {accountLabel}
-              </div>
+              <span className="font-serif text-[22px] leading-none tracking-tight text-forest-ink min-[680px]:text-[26px] dark:text-mint-mist">
+                SukhSaans
+              </span>
             </div>
-          </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.94 }}
-              onClick={() => setAiModalOpen(true)}
-              aria-label="Configure AI provider and API key"
-              title={`AI Settings (${aiPillLabel})`}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
+            <nav
+              aria-label="Workspace views"
+              className="hidden items-center gap-1 rounded-full border border-border-sage bg-canvas-bg p-1 min-[680px]:flex dark:border-eucalyptus dark:bg-forest-ink"
             >
-              <span
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                  hasActiveValidKey ? 'bg-teal-500' : 'bg-amber-500'
-                }`}
-              />
-              <Settings2 className="h-3.5 w-3.5" />
-            </motion.button>
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.94 }}
-              onClick={() => setCorrectionsModalOpen(true)}
-              aria-label="OCR spelling memory"
-              title="OCR Spelling Memory"
-              className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
-            >
-              <BookMarked className="h-4 w-4" />
-            </motion.button>
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.94 }}
-              onClick={cycleTheme}
-              aria-label={`Theme: ${themeLabel}. Tap to switch.`}
-              title={`Theme: ${themeLabel}`}
-              className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
-            >
-              <ThemeIcon className="h-4 w-4" />
-            </motion.button>
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.94 }}
-              onClick={() => void handleLogout()}
-              aria-label="Log out"
-              title="Log out"
-              className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-500 hover:text-red-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:text-red-400"
-            >
-              <LogOut className="h-4 w-4" />
-            </motion.button>
-          </div>
-        </header>
-
-        {/* Responsive Single-Row Unfolded / Tablet / Desktop Navbar (zero clipping at >= 680px) */}
-        <header className="mx-auto mb-4 hidden w-full max-w-7xl items-center justify-between gap-2 border-b border-zinc-200/80 pb-3 min-[680px]:flex lg:gap-4 dark:border-zinc-800/80">
-          {/* Left: Minimal Brand Mark */}
-          <div className="flex min-w-0 shrink-0 items-center gap-2">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-600 text-white">
-              <ScanLine className="h-4 w-4" />
-            </div>
-            <h1 className="whitespace-nowrap text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-              <span className="lg:hidden">Rx</span>
-              <span className="hidden lg:inline">Rx Digitizer</span>
-            </h1>
-          </div>
-
-          {/* Center: Clean Segmented Tab Control with Framer Motion spring pill */}
-          <nav
-            role="tablist"
-            aria-label="Workspace View"
-            className="inline-flex shrink-0 items-center rounded-lg border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-800 dark:bg-zinc-900"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'editor'}
-              onClick={() => setActiveTab('editor')}
-              className={`relative inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition lg:px-3.5 ${
-                activeTab === 'editor'
-                  ? 'text-zinc-900 dark:text-white'
-                  : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
-              }`}
-            >
-              {activeTab === 'editor' && (
-                <motion.span
-                  layoutId="desktopNavPill"
-                  transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                  className="absolute inset-0 rounded-md bg-white shadow-xs dark:bg-zinc-800"
-                />
-              )}
-              <ScanLine className="relative z-10 h-3.5 w-3.5 shrink-0" />
-              <span className="relative z-10">Editor</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'records'}
-              onClick={() => {
-                setActiveTab('records');
-                bumpRecords();
-              }}
-              className={`relative inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition lg:px-3.5 ${
-                activeTab === 'records'
-                  ? 'text-zinc-900 dark:text-white'
-                  : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
-              }`}
-            >
-              {activeTab === 'records' && (
-                <motion.span
-                  layoutId="desktopNavPill"
-                  transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                  className="absolute inset-0 rounded-md bg-white shadow-xs dark:bg-zinc-800"
-                />
-              )}
-              <Users className="relative z-10 h-3.5 w-3.5 shrink-0" />
-              <span className="relative z-10">Records</span>
-              {patientCount > 0 && (
-                <span className="relative z-10 rounded-full bg-zinc-200/80 px-1.5 py-0.5 text-[10px] font-medium leading-none tabular-nums text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
-                  {patientCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCorrectionsModalOpen(true)}
-              title="OCR Spelling Memory"
-              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-zinc-500 transition hover:text-zinc-900 lg:px-3.5 dark:text-zinc-400 dark:hover:text-zinc-200"
-            >
-              <BookMarked className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden min-[760px]:inline">Memory</span>
-            </button>
-          </nav>
-
-          {/* Right: Compact AI Status Pill + Theme Icon + Account Dropdown */}
-          <div className="flex min-w-0 shrink-0 items-center gap-1.5 lg:gap-2">
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.96 }}
-              onClick={() => setAiModalOpen(true)}
-              title={`AI Settings (${aiPillLabel})`}
-              className="inline-flex h-8 max-w-[132px] items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 lg:max-w-[200px] lg:gap-2 lg:px-2.5 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              <span
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  hasActiveValidKey ? 'bg-teal-500' : 'bg-amber-500'
-                }`}
-              />
-              <span className="truncate">{aiPillLabel}</span>
-              <Settings2 className="h-3.5 w-3.5 shrink-0 text-zinc-400 dark:text-zinc-500" />
-            </motion.button>
-
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.94 }}
-              onClick={cycleTheme}
-              aria-label={`Theme: ${themeLabel}. Click to switch.`}
-              title={`Theme: ${themeLabel}`}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 transition hover:bg-zinc-50 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-            >
-              <ThemeIcon className="h-3.5 w-3.5" />
-            </motion.button>
-
-            <div ref={accountMenuRef} className="relative shrink-0">
-              <motion.button
+              <button
                 type="button"
-                whileTap={{ scale: 0.96 }}
-                aria-expanded={accountMenuOpen}
-                aria-haspopup="menu"
-                aria-label={`Account menu (${accountLabel})`}
-                onClick={() => setAccountMenuOpen((prev) => !prev)}
-                className="inline-flex h-8 max-w-[160px] items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 lg:gap-1.5 lg:px-2.5 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                aria-current={activeTab === 'editor' ? 'page' : undefined}
+                onClick={() => setActiveTab('editor')}
+                className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors duration-150 lg:px-4 ${
+                  activeTab === 'editor'
+                    ? 'bg-dark-pine text-mint-mist dark:bg-mint-mist dark:text-forest-ink'
+                    : 'text-eucalyptus hover:bg-mint-mist/50 hover:text-forest-ink dark:text-soft-sage dark:hover:bg-deep-evergreen dark:hover:text-mint-mist'
+                }`}
               >
-                <User className="h-3.5 w-3.5 shrink-0 text-zinc-400 dark:text-zinc-500" />
-                <span className="hidden truncate lg:inline">{accountLabel}</span>
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400 dark:text-zinc-500" />
-              </motion.button>
+                <FileText className="h-4 w-4" />
+                <span>Editor</span>
+              </button>
+              <button
+                type="button"
+                aria-current={activeTab === 'records' ? 'page' : undefined}
+                onClick={() => {
+                  setActiveTab('records');
+                  bumpRecords();
+                }}
+                className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors duration-150 lg:px-4 ${
+                  activeTab === 'records'
+                    ? 'bg-dark-pine text-mint-mist dark:bg-mint-mist dark:text-forest-ink'
+                    : 'text-eucalyptus hover:bg-mint-mist/50 hover:text-forest-ink dark:text-soft-sage dark:hover:bg-deep-evergreen dark:hover:text-mint-mist'
+                }`}
+              >
+                <Users className="h-4 w-4" />
+                <span>Records</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCorrectionsModalOpen(true)}
+                className="inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px] font-semibold text-eucalyptus transition-colors duration-150 hover:bg-mint-mist/50 hover:text-forest-ink lg:px-4 dark:text-soft-sage dark:hover:bg-deep-evergreen dark:hover:text-mint-mist"
+              >
+                <BookMarked className="h-4 w-4" />
+                <span>Memory</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('editor');
+                  setPreviewMode('scanned');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className="inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[13px] font-semibold text-eucalyptus transition-colors duration-150 hover:bg-mint-mist/50 hover:text-forest-ink lg:px-4 dark:text-soft-sage dark:hover:bg-deep-evergreen dark:hover:text-mint-mist"
+              >
+                <ScanLine className="h-4 w-4" />
+                <span className="hidden lg:inline">Add Prescription</span>
+                <span className="lg:hidden">Add Rx</span>
+              </button>
+            </nav>
 
-              <AnimatePresence>
-                {accountMenuOpen && (
-                  <motion.div
-                    role="menu"
-                    initial={{ opacity: 0, scale: 0.96, y: -4 }}
-                    animate={{ opacity: 1, scale: 1, y: 0 }}
-                    exit={{ opacity: 0, scale: 0.96, y: -4 }}
-                    transition={{ duration: 0.14, ease: 'easeOut' }}
-                    className="absolute right-0 top-10 z-50 w-48 origin-top-right overflow-hidden rounded-xl border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-800 dark:bg-[#111113]"
-                  >
-                    <div className="border-b border-zinc-100 px-3 py-2 text-[11px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-                      Signed in as{' '}
-                      <span className="font-medium text-zinc-900 dark:text-zinc-200">
-                        @{currentUser.username}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        setPasswordError(null);
-                        setPasswordModalOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            <div className="flex shrink-0 items-center gap-2.5">
+              <button
+                type="button"
+                onClick={cycleTheme}
+                aria-label={`Theme: ${themeLabel}. Click to switch.`}
+                title={`Theme: ${themeLabel}`}
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-border-sage bg-crisp-white text-eucalyptus transition-colors duration-150 hover:text-forest-ink dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:hover:bg-eucalyptus"
+              >
+                <ThemeIcon className="h-[18px] w-[18px]" />
+              </button>
+
+              <div ref={accountMenuRef} className="relative">
+                <button
+                  type="button"
+                  aria-expanded={accountMenuOpen}
+                  aria-haspopup="menu"
+                  aria-label={`Account menu (${accountLabel})`}
+                  onClick={() => setAccountMenuOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-2 rounded-full border border-border-sage bg-crisp-white py-1.5 pl-2.5 pr-3 text-[13px] font-semibold text-forest-ink transition-colors duration-150 hover:bg-mint-mist/40 dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:hover:bg-eucalyptus"
+                >
+                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-mint-mist text-[12px] font-bold text-dark-pine dark:bg-dark-pine dark:text-mint-mist">
+                    {accountInitials}
+                  </span>
+                  <span className="hidden sm:inline">{accountShortName} ▾</span>
+                </button>
+
+                <AnimatePresence>
+                  {accountMenuOpen && (
+                    <motion.div
+                      role="menu"
+                      initial={{ opacity: 0, scale: 0.96, y: -4 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.96, y: -4 }}
+                      transition={{ duration: 0.14, ease: 'easeOut' }}
+                      className="absolute right-0 z-40 mt-2 w-60 rounded-2xl border border-border-sage bg-crisp-white py-1.5 shadow-[0_14px_32px_-8px_rgba(5,31,32,0.16)] dark:border-eucalyptus dark:bg-dark-pine dark:shadow-[0_16px_36px_-8px_rgba(0,0,0,0.45)]"
                     >
-                      <KeyRound className="h-3.5 w-3.5 text-zinc-400" />
-                      <span>Change Password</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        void handleLogout();
-                      }}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10"
-                    >
-                      <LogOut className="h-3.5 w-3.5" />
-                      <span>Log Out</span>
-                    </button>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                      <div className="border-b border-border-sage px-3.5 py-2 dark:border-eucalyptus">
+                        <p className="text-[13px] font-semibold text-forest-ink dark:text-mint-mist">
+                          {accountLabel}
+                        </p>
+                        <p className="text-[11px] text-eucalyptus dark:text-soft-sage">
+                          @{currentUser.username}
+                        </p>
+                      </div>
+                      <div className="flex flex-col gap-0.5 p-1.5">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            setPasswordError(null);
+                            setPasswordModalOpen(true);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-medium text-forest-ink transition-colors duration-150 hover:bg-mint-mist/50 dark:text-mint-mist dark:hover:bg-deep-evergreen"
+                        >
+                          <KeyRound className="h-[17px] w-[17px] text-eucalyptus dark:text-soft-sage" />
+                          <span>Change Password</span>
+                        </button>
+                      </div>
+                      <div className="border-t border-border-sage p-1.5 dark:border-eucalyptus">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            void handleLogout();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-medium text-forest-ink transition-colors duration-150 hover:bg-mint-mist/50 dark:text-mint-mist dark:hover:bg-deep-evergreen"
+                        >
+                          <LogOut className="h-[17px] w-[17px] text-eucalyptus dark:text-soft-sage" />
+                          <span>Log Out</span>
+                        </button>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
             </div>
           </div>
         </header>
@@ -2057,14 +1823,14 @@ export default function App() {
                 aria-live="polite"
                 className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg ${
                   toast.kind === 'success'
-                    ? 'border-teal-200 bg-white text-zinc-900 dark:border-teal-500/30 dark:bg-[#111113] dark:text-zinc-100'
+                    ? 'border-soft-sage/40 bg-crisp-white text-forest-ink dark:border-eucalyptus dark:bg-dark-pine dark:text-mint-mist'
                     : toast.kind === 'error'
-                    ? 'border-red-200 bg-white text-zinc-900 dark:border-red-500/30 dark:bg-[#111113] dark:text-zinc-100'
-                    : 'border-amber-200 bg-white text-zinc-900 dark:border-amber-500/30 dark:bg-[#111113] dark:text-zinc-100'
+                    ? 'border-red-200 bg-crisp-white text-forest-ink dark:border-red-500/30 dark:bg-dark-pine dark:text-mint-mist'
+                    : 'border-amber-200 bg-crisp-white text-forest-ink dark:border-amber-500/30 dark:bg-dark-pine dark:text-mint-mist'
                 }`}
               >
                 {toast.kind === 'success' ? (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-eucalyptus dark:text-soft-sage" />
                 ) : toast.kind === 'error' ? (
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
                 ) : (
@@ -2078,7 +1844,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={toast.onRetry}
-                      className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-teal-500"
+                      className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg bg-dark-pine px-3 py-1 text-xs font-medium text-mint-mist transition hover:bg-eucalyptus"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       <span>Retry</span>
@@ -2089,7 +1855,7 @@ export default function App() {
                   type="button"
                   onClick={dismissToast}
                   aria-label="Dismiss notification"
-                  className="inline-flex min-h-[26px] min-w-[26px] shrink-0 items-center justify-center rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                  className="inline-flex min-h-[26px] min-w-[26px] shrink-0 items-center justify-center rounded p-0.5 text-soft-sage hover:text-eucalyptus dark:hover:text-mint-mist"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -2107,41 +1873,141 @@ export default function App() {
             animate={{ opacity: 1, x: 0 }}
             exit={{ opacity: 0, x: -16 }}
             transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            data-fold-split={scanFile ? 'true' : undefined}
-            className={
-              scanFile
-                ? 'mx-auto w-full max-w-7xl items-start min-[680px]:grid min-[680px]:grid-cols-12 min-[680px]:gap-4 lg:gap-6'
-                : 'mx-auto w-full max-w-2xl'
-            }
+            data-fold-split="true"
+            className="mx-auto w-full max-w-[1440px] items-start px-4 py-5 min-[680px]:grid min-[680px]:grid-cols-12 min-[680px]:gap-4 min-[680px]:px-5 lg:gap-6"
           >
-            {/* Z Fold Unfolded / Desktop Sticky Scan Viewer (Left Column) */}
-            {scanFile && (
-              <div
-                data-fold-pane="left"
-                data-swipe-ignore="true"
-                className="hidden min-w-0 min-[680px]:sticky min-[680px]:top-4 min-[680px]:col-span-5 min-[680px]:block"
+            <div
+              data-fold-pane="left"
+              data-swipe-ignore="true"
+              className="mb-4 min-w-0 min-[680px]:sticky min-[680px]:top-20 min-[680px]:col-span-5 min-[680px]:mb-0"
+            >
+              <section
+                className={`overflow-hidden rounded-2xl border bg-crisp-white shadow-sm dark:bg-dark-pine ${
+                  isDragging
+                    ? 'border-dashed border-eucalyptus ring-2 ring-eucalyptus/20'
+                    : 'border-border-sage dark:border-eucalyptus'
+                }`}
+                onPaste={handleCardPaste}
+                onDragEnter={handleDragEnter}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
               >
-                <ScanViewer
-                  file={scanFile}
-                  isScanning={isScanning}
-                  onRescanRotated={(deg) => void handleRescanRotated(deg)}
-                />
-              </div>
-            )}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-sage px-4 py-3 dark:border-eucalyptus">
+                  <div
+                    role="tablist"
+                    aria-label="Verification canvas mode"
+                    className="inline-flex items-center gap-1 rounded-xl border border-border-sage bg-canvas-bg p-1 dark:border-eucalyptus dark:bg-forest-ink"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={previewMode === 'scanned'}
+                      onClick={() => setPreviewMode('scanned')}
+                      className={`rounded-lg px-3 py-1.5 text-[12px] font-semibold transition-colors duration-150 ${
+                        previewMode === 'scanned'
+                          ? 'bg-dark-pine text-mint-mist shadow-sm dark:bg-mint-mist dark:text-forest-ink'
+                          : 'text-eucalyptus hover:text-forest-ink dark:text-soft-sage dark:hover:text-mint-mist'
+                      }`}
+                    >
+                      Scanned Rx
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={previewMode === 'letterhead'}
+                      onClick={() => setPreviewMode('letterhead')}
+                      className={`rounded-lg px-3 py-1.5 text-[12px] font-semibold transition-colors duration-150 ${
+                        previewMode === 'letterhead'
+                          ? 'bg-dark-pine text-mint-mist shadow-sm dark:bg-mint-mist dark:text-forest-ink'
+                          : 'text-eucalyptus hover:text-forest-ink dark:text-soft-sage dark:hover:text-mint-mist'
+                      }`}
+                    >
+                      Letterhead Preview (A4)
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPrintModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border-sage bg-crisp-white px-3 py-1.5 text-[12px] font-semibold text-eucalyptus transition-colors duration-150 hover:text-forest-ink dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:hover:bg-eucalyptus"
+                  >
+                    <SlidersHorizontal className="h-[15px] w-[15px]" />
+                    <span>Calibrate Margins</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-sage bg-canvas-bg/70 px-4 py-3 dark:border-eucalyptus dark:bg-deep-evergreen/60">
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => {
+                        if (!isScanningRef.current) {
+                          fileInputRef.current?.click();
+                        }
+                      }}
+                      className="inline-flex items-center gap-2 rounded-xl bg-dark-pine px-4 py-2 text-[13px] font-semibold text-mint-mist shadow-sm transition-colors duration-150 hover:bg-deep-evergreen disabled:cursor-not-allowed disabled:opacity-70 dark:bg-mint-mist dark:text-forest-ink dark:hover:bg-soft-sage"
+                    >
+                      <Camera className="h-[17px] w-[17px]" />
+                      <span>{isScanning ? 'Scanning...' : 'Scan Prescription'}</span>
+                    </button>
+                    <label className="inline-flex cursor-pointer select-none items-center gap-2 text-[12px] font-medium text-forest-ink dark:text-mint-mist">
+                      <input
+                        type="checkbox"
+                        checked={useRearCamera}
+                        onChange={(e) => setUseRearCamera(e.target.checked)}
+                        className="h-4 w-4 rounded border-soft-sage accent-dark-pine focus:ring-eucalyptus dark:border-eucalyptus dark:bg-forest-ink"
+                      />
+                      <span>Use Rear Camera</span>
+                    </label>
+                  </div>
+                  <span className="text-[12px] font-medium text-eucalyptus/80 dark:text-soft-sage">
+                    Drop image or Ctrl+V to paste
+                  </span>
+                </div>
+
+                {previewMode === 'letterhead' ? (
+                  <LetterheadPreview
+                    prescription={prescription}
+                    printSettings={printSettings}
+                    letterheadDataUrl={letterheadDataUrl}
+                    todayStr={syncedTodayStr}
+                  />
+                ) : scanFile ? (
+                  <div className="bg-preview-mat p-4 dark:bg-forest-ink/80">
+                    <ScanViewer
+                      file={scanFile}
+                      isScanning={isScanning}
+                      onRescanRotated={(deg) => void handleRescanRotated(deg)}
+                    />
+                  </div>
+                ) : (
+                  <div className="flex min-h-[320px] flex-col items-center justify-center gap-3 bg-preview-mat p-8 text-center dark:bg-forest-ink/80">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-border-sage bg-crisp-white text-eucalyptus dark:border-eucalyptus dark:bg-dark-pine dark:text-mint-mist">
+                      <ScanLine className="h-6 w-6" />
+                    </div>
+                    <p className="font-serif text-[22px] text-forest-ink dark:text-mint-mist">
+                      No prescription image loaded
+                    </p>
+                    <p className="max-w-xs text-[13px] text-eucalyptus dark:text-soft-sage">
+                      Click Scan Prescription above, drop a handwritten Rx photo here, or press Ctrl+V to paste.
+                    </p>
+                  </div>
+                )}
+              </section>
+            </div>
 
             {/* Main Prescription Card */}
             <main
-              data-fold-pane={scanFile ? 'right' : undefined}
+              data-fold-pane="right"
               onPaste={handleCardPaste}
               onDragEnter={handleDragEnter}
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
-              className={`min-w-0 space-y-5 rounded-xl border bg-white p-3.5 transition min-[420px]:p-4 sm:p-5 dark:bg-[#111113] ${
-                isDragging
-                  ? 'border-dashed border-teal-500 ring-2 ring-teal-500/20'
-                  : 'border-zinc-200 dark:border-zinc-800/80'
-              } ${scanFile ? 'min-[680px]:col-span-7' : ''}`}
+              className={`min-w-0 space-y-4 min-[680px]:col-span-7 ${
+                isDragging ? 'rounded-2xl ring-2 ring-eucalyptus/20' : ''
+              }`}
             >
               {/* Copied-to-New-Rx Safety Banner */}
               <AnimatePresence initial={false}>
@@ -2152,42 +2018,23 @@ export default function App() {
                     exit={{ opacity: 0, height: 0, y: -4 }}
                     transition={{ duration: 0.18 }}
                     role="status"
-                    className="flex items-start justify-between gap-2 overflow-hidden rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2 text-xs font-medium text-teal-900 dark:border-teal-500/25 dark:bg-teal-500/10 dark:text-teal-200"
+                    className="flex items-start justify-between gap-2 overflow-hidden rounded-lg border border-soft-sage/40 bg-mint-mist/70 px-3 py-2 text-xs font-medium text-forest-ink dark:border-eucalyptus dark:bg-eucalyptus/10 dark:text-mint-mist"
                   >
                     <div className="flex items-start gap-2">
-                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-eucalyptus dark:text-soft-sage" />
                       <span>{copiedFromBanner}</span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setCopiedFromBanner(null)}
                       aria-label="Dismiss banner"
-                      className="inline-flex min-h-[24px] min-w-[24px] shrink-0 items-center justify-center rounded p-0.5 text-teal-700 hover:bg-teal-100 dark:text-teal-300 dark:hover:bg-teal-500/20"
+                      className="inline-flex min-h-[24px] min-w-[24px] shrink-0 items-center justify-center rounded p-0.5 text-eucalyptus hover:bg-mint-mist dark:text-mint-mist dark:hover:bg-eucalyptus/20"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
                   </motion.div>
                 )}
               </AnimatePresence>
-
-              {/* Slim No-Key Setup Prompt (only shown when no working API key is saved) */}
-              {settingsLoaded && !hasActiveValidKey && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200">
-                  <span className="inline-flex items-center gap-2 font-medium">
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
-                    {savedSettingForProvider?.needs_resave
-                      ? 'Saved API key expired — please re-save it to scan.'
-                      : 'No API key configured.'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setAiModalOpen(true)}
-                    className="font-semibold text-teal-700 underline underline-offset-2 hover:text-teal-600 dark:text-teal-400 dark:hover:text-teal-300"
-                  >
-                    Configure AI Provider
-                  </button>
-                </div>
-              )}
 
               {/* Primary Action Row (wraps gracefully inside narrow Z Fold split pane) */}
               <section className="space-y-2.5">
@@ -2200,55 +2047,7 @@ export default function App() {
                   className="hidden"
                 />
 
-                <div className="flex flex-wrap gap-2">
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.97 }}
-                    disabled={isScanning}
-                    onClick={() => {
-                      if (!isScanningRef.current) {
-                        fileInputRef.current?.click();
-                      }
-                    }}
-                    className="flex min-h-[42px] min-w-[160px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-teal-500 disabled:cursor-not-allowed disabled:opacity-70"
-                  >
-                    <Camera className="h-4 w-4 shrink-0" />
-                    <span>{isScanning ? 'Scanning...' : 'Scan Prescription'}</span>
-                  </motion.button>
-
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.97 }}
-                    onClick={() => triggerCleanPrint(false)}
-                    className="flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 text-sm font-medium text-zinc-800 transition hover:bg-zinc-50 min-[420px]:flex-none dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
-                  >
-                    <Printer className="h-4 w-4 shrink-0" />
-                    <span>Print</span>
-                  </motion.button>
-
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.97 }}
-                    onClick={() => setPrintModalOpen(true)}
-                    aria-label="Print margins and letterhead calibration"
-                    title="Margins & Letterhead Pad Calibration"
-                    className="flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-2.5 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50 min-[420px]:flex-none dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-                  >
-                    <SlidersHorizontal className="h-4 w-4 shrink-0" />
-                    <span>Margins</span>
-                  </motion.button>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-                  <label className="inline-flex min-h-[32px] cursor-pointer items-center gap-2 select-none">
-                    <input
-                      type="checkbox"
-                      checked={useRearCamera}
-                      onChange={(e) => setUseRearCamera(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-zinc-300 accent-teal-600 focus:ring-teal-500/30 dark:border-zinc-700 dark:bg-zinc-900"
-                    />
-                    <span>Use Rear Camera</span>
-                  </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-eucalyptus dark:text-soft-sage">
 
                   {lastScanTiming ? (
                     <span
@@ -2257,12 +2056,12 @@ export default function App() {
                           ? `${lastScanTiming.trace}${lastScanTiming.requestId ? ` (ref:${lastScanTiming.requestId})` : ''}`
                           : undefined
                       }
-                      className="inline-flex items-center rounded-full border border-zinc-200 bg-zinc-100 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400"
+                      className="inline-flex items-center rounded-full border border-border-sage bg-canvas-bg px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-eucalyptus dark:border-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage"
                     >
                       Scanned in {(lastScanTiming.totalMs / 1000).toFixed(1)}s
                     </span>
                   ) : (
-                    <span className="hidden text-[11px] text-zinc-400 sm:inline dark:text-zinc-500">
+                    <span className="hidden text-[11px] text-soft-sage sm:inline dark:text-eucalyptus">
                       Drop image or press Ctrl+V / Cmd+V to paste
                     </span>
                   )}
@@ -2279,24 +2078,24 @@ export default function App() {
                         animate={{ opacity: 1, height: 'auto', y: 0 }}
                         exit={{ opacity: 0, height: 0, y: -4 }}
                         transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                        className="flex items-center gap-3 overflow-hidden rounded-lg border border-teal-200 bg-teal-50/60 p-3 dark:border-teal-500/25 dark:bg-teal-500/10"
+                        className="flex items-center gap-3 overflow-hidden rounded-lg border border-soft-sage/40 bg-mint-mist/60 p-3 dark:border-eucalyptus dark:bg-eucalyptus/10"
                       >
                         {thumbnailUrl && (
                           <img
                             src={thumbnailUrl}
                             alt="Prescription preview"
-                            className="h-12 w-12 shrink-0 rounded-lg border border-teal-200 object-cover dark:border-teal-500/30"
+                            className="h-12 w-12 shrink-0 rounded-lg border border-soft-sage/40 object-cover dark:border-eucalyptus"
                           />
                         )}
                       <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="text-xs font-medium text-teal-900 dark:text-teal-200">
+                        <div className="text-xs font-medium text-forest-ink dark:text-mint-mist">
                           {scanStage === 1
                             ? 'Optimizing prescription image...'
                             : 'Reading doctor handwriting...'}
                         </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-teal-100 dark:bg-zinc-800">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-mint-mist dark:bg-deep-evergreen">
                           <div
-                            className={`h-full rounded-full bg-teal-600 transition-all duration-700 dark:bg-teal-500 ${
+                            className={`h-full rounded-full bg-dark-pine transition-all duration-700 dark:bg-eucalyptus ${
                               scanStage === 1 ? 'w-2/5 animate-pulse' : 'w-4/5 animate-pulse'
                             }`}
                           />
@@ -2311,7 +2110,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setMobileViewerOpen((prev) => !prev)}
-                        className="flex min-h-[42px] w-full items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                        className="flex min-h-[42px] w-full items-center justify-between rounded-lg border border-border-sage bg-canvas-bg px-3 py-2 text-xs font-medium text-eucalyptus hover:bg-canvas-bg dark:border-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage dark:hover:bg-deep-evergreen"
                       >
                         <span>Inspect Original Scan (Zoom / Rotate)</span>
                         {mobileViewerOpen ? (
@@ -2367,19 +2166,22 @@ export default function App() {
               )}
 
               {/* Compact Clinical Safety Note */}
-              <p className="text-[11px] leading-snug text-zinc-500 dark:text-zinc-500">
+              <p className="text-[11px] leading-snug text-eucalyptus dark:text-eucalyptus">
                 Clinical safety reminder: always verify drug names, strengths, and dosages against
                 the original prescription before dispensing.
               </p>
 
               {/* Patient & Clinical Form Grid (Phone Number FIRST) */}
-              <section className="space-y-3.5">
+              <section className="flex flex-col gap-4 rounded-2xl border border-border-sage bg-crisp-white p-5 shadow-sm dark:border-eucalyptus dark:bg-dark-pine">
+                <h2 className="border-b border-border-sage pb-2.5 font-serif text-[20px] leading-none text-forest-ink dark:border-eucalyptus dark:text-mint-mist">
+                  Patient Identity
+                </h2>
                 <div>
                   <label
                     htmlFor="patient-phone"
-                    className="mb-1 flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
+                    className="mb-1 flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-eucalyptus dark:text-soft-sage"
                   >
-                    <Phone className="h-3 w-3 text-teal-600 dark:text-teal-400" />
+                    <Phone className="h-3 w-3 text-eucalyptus dark:text-soft-sage" />
                     <span>Phone Number (Primary ID)</span>
                   </label>
                   <input
@@ -2395,11 +2197,11 @@ export default function App() {
                       }))
                     }
                     placeholder="e.g. 98765 43210"
-                    className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base font-medium tabular-nums text-zinc-900 placeholder:font-normal placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:min-h-[38px] sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
+                    className="min-h-[42px] w-full rounded-lg border border-border-sage bg-canvas-bg/70 px-3 py-2 text-base font-medium tabular-nums text-forest-ink placeholder:font-normal placeholder:text-soft-sage focus:border-eucalyptus focus:bg-crisp-white focus:outline-none focus:ring-1 focus:ring-eucalyptus/30 sm:min-h-[38px] sm:text-sm dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:placeholder:text-eucalyptus dark:focus:bg-dark-pine"
                   />
 
                   {phoneMatch && (
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2 text-xs text-teal-900 dark:border-teal-500/25 dark:bg-teal-500/10 dark:text-teal-200">
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-soft-sage/40 bg-mint-mist/70 px-3 py-2 text-xs text-forest-ink dark:border-eucalyptus dark:bg-eucalyptus/10 dark:text-mint-mist">
                       <span className="min-w-0 flex-1 font-medium">
                         Existing record:{' '}
                         <span className="font-semibold">{phoneMatch.patient_name}</span>
@@ -2412,7 +2214,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => handleNewVisitFromLatest(phoneMatch.visits[0])}
-                            className="min-h-[34px] rounded-lg bg-teal-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-teal-500 sm:min-h-[28px]"
+                            className="min-h-[34px] rounded-lg bg-dark-pine px-3 py-1 text-[11px] font-medium text-mint-mist hover:bg-eucalyptus sm:min-h-[28px]"
                           >
                             New Visit (Copy Last Rx)
                           </button>
@@ -2438,7 +2240,7 @@ export default function App() {
                             }));
                             vibrateLight();
                           }}
-                          className="min-h-[34px] rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 sm:min-h-[28px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                          className="min-h-[34px] rounded-lg border border-border-sage bg-crisp-white px-2.5 py-1 text-[11px] font-medium text-eucalyptus hover:bg-canvas-bg sm:min-h-[28px] dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:hover:bg-deep-evergreen"
                         >
                           Fill Name/Age
                         </button>
@@ -2449,7 +2251,7 @@ export default function App() {
                             setActiveTab('records');
                             bumpRecords();
                           }}
-                          className="min-h-[34px] rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 sm:min-h-[28px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                          className="min-h-[34px] rounded-lg border border-border-sage bg-crisp-white px-2.5 py-1 text-[11px] font-medium text-eucalyptus hover:bg-canvas-bg sm:min-h-[28px] dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:hover:bg-deep-evergreen"
                         >
                           Open History
                         </button>
@@ -2468,7 +2270,7 @@ export default function App() {
                   >
                     <label
                       htmlFor="patient-name"
-                      className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
+                      className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-eucalyptus dark:text-soft-sage"
                     >
                       Patient Name
                     </label>
@@ -2483,7 +2285,7 @@ export default function App() {
                         }))
                       }
                       placeholder="Full Name"
-                      className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:min-h-[38px] sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
+                      className="min-h-[42px] w-full rounded-lg border border-border-sage bg-canvas-bg/70 px-3 py-2 text-base text-forest-ink placeholder:text-soft-sage focus:border-eucalyptus focus:bg-crisp-white focus:outline-none focus:ring-1 focus:ring-eucalyptus/30 sm:min-h-[38px] sm:text-sm dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:placeholder:text-eucalyptus dark:focus:bg-dark-pine"
                     />
                   </div>
 
@@ -2496,7 +2298,7 @@ export default function App() {
                   >
                     <label
                       htmlFor="patient-age-sex"
-                      className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
+                      className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-eucalyptus dark:text-soft-sage"
                     >
                       Age / Sex
                     </label>
@@ -2511,7 +2313,7 @@ export default function App() {
                         }))
                       }
                       placeholder="e.g. 34/M"
-                      className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:min-h-[38px] sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
+                      className="min-h-[42px] w-full rounded-lg border border-border-sage bg-canvas-bg/70 px-3 py-2 text-base text-forest-ink placeholder:text-soft-sage focus:border-eucalyptus focus:bg-crisp-white focus:outline-none focus:ring-1 focus:ring-eucalyptus/30 sm:min-h-[38px] sm:text-sm dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:placeholder:text-eucalyptus dark:focus:bg-dark-pine"
                     />
                   </div>
 
@@ -2524,7 +2326,7 @@ export default function App() {
                   >
                     <label
                       htmlFor="patient-date"
-                      className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
+                      className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-eucalyptus dark:text-soft-sage"
                     >
                       Date
                     </label>
@@ -2534,11 +2336,16 @@ export default function App() {
                       value={prescription.patient.date ?? ''}
                       onChange={(e) => handlePatientDateChange(e.target.value)}
                       placeholder="YYYY-MM-DD"
-                      className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:min-h-[38px] sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
+                      className="min-h-[42px] w-full rounded-lg border border-border-sage bg-canvas-bg/70 px-3 py-2 text-base text-forest-ink placeholder:text-soft-sage focus:border-eucalyptus focus:bg-crisp-white focus:outline-none focus:ring-1 focus:ring-eucalyptus/30 sm:min-h-[38px] sm:text-sm dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:placeholder:text-eucalyptus dark:focus:bg-dark-pine"
                     />
                   </div>
                 </div>
+              </section>
 
+              <section className="flex flex-col gap-4 rounded-2xl border border-border-sage bg-crisp-white p-5 shadow-sm dark:border-eucalyptus dark:bg-dark-pine">
+                <h2 className="border-b border-border-sage pb-2.5 font-serif text-[20px] leading-none text-forest-ink dark:border-eucalyptus dark:text-mint-mist">
+                  Clinical Notes
+                </h2>
                 <div
                   className={
                     scanFile
@@ -2550,7 +2357,7 @@ export default function App() {
                     <div className="mb-1 flex items-center justify-between gap-2">
                       <label
                         htmlFor="vitals-complaints"
-                        className="text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
+                        className="text-[11px] font-medium uppercase tracking-wider text-eucalyptus dark:text-soft-sage"
                       >
                         Vitals / Complaints
                       </label>
@@ -2563,7 +2370,7 @@ export default function App() {
                               clinical: { ...prev.clinical, vitals_and_complaints: '' },
                             }))
                           }
-                          className="text-[10px] font-medium text-zinc-500 underline hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400"
+                          className="text-[10px] font-medium text-eucalyptus underline hover:text-red-600 dark:text-soft-sage dark:hover:text-red-400"
                         >
                           Clear
                         </button>
@@ -2581,14 +2388,14 @@ export default function App() {
                         }))
                       }
                       placeholder="BP, Temp, Chief Complaints"
-                      className="w-full resize-none overflow-hidden rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base leading-snug text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
+                      className="w-full resize-none overflow-hidden rounded-lg border border-border-sage bg-canvas-bg/70 px-3 py-2 text-base leading-snug text-forest-ink placeholder:text-soft-sage focus:border-eucalyptus focus:bg-crisp-white focus:outline-none focus:ring-1 focus:ring-eucalyptus/30 sm:text-sm dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:placeholder:text-eucalyptus dark:focus:bg-dark-pine"
                     />
                   </div>
 
                   <div>
                     <label
                       htmlFor="diagnosis"
-                      className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
+                      className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-eucalyptus dark:text-soft-sage"
                     >
                       Diagnosis
                     </label>
@@ -2603,7 +2410,7 @@ export default function App() {
                         }))
                       }
                       placeholder="Clinical Diagnosis"
-                      className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:min-h-[38px] sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
+                      className="min-h-[42px] w-full rounded-lg border border-border-sage bg-canvas-bg/70 px-3 py-2 text-base text-forest-ink placeholder:text-soft-sage focus:border-eucalyptus focus:bg-crisp-white focus:outline-none focus:ring-1 focus:ring-eucalyptus/30 sm:min-h-[38px] sm:text-sm dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:placeholder:text-eucalyptus dark:focus:bg-dark-pine"
                     />
                     {(() => {
                       const dxFix = (prescription.applied_auto_fixes ?? []).find(
@@ -2611,15 +2418,15 @@ export default function App() {
                       );
                       if (!dxFix) return null;
                       return (
-                        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50/70 px-2.5 py-1 text-[11px] text-teal-900 dark:border-teal-500/25 dark:bg-teal-500/10 dark:text-teal-200">
+                        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-soft-sage/40 bg-mint-mist/70 px-2.5 py-1 text-[11px] text-forest-ink dark:border-eucalyptus dark:bg-eucalyptus/10 dark:text-mint-mist">
                           <span className="inline-flex min-w-0 items-center gap-1 truncate">
-                            <Sparkles className="h-3 w-3 shrink-0 text-teal-600 dark:text-teal-400" />
+                            <Sparkles className="h-3 w-3 shrink-0 text-eucalyptus dark:text-soft-sage" />
                             Auto-fixed from &ldquo;{dxFix.original_text}&rdquo;
                           </span>
                           <button
                             type="button"
                             onClick={() => handleUndoDiagnosisAutoFix(dxFix.original_text)}
-                            className="inline-flex shrink-0 items-center gap-1 rounded border border-teal-300 bg-white px-2 py-0.5 text-[10px] font-medium text-teal-800 dark:border-teal-500/30 dark:bg-zinc-900 dark:text-teal-300"
+                            className="inline-flex shrink-0 items-center gap-1 rounded border border-soft-sage/50 bg-crisp-white px-2 py-0.5 text-[10px] font-medium text-forest-ink dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist"
                           >
                             <Undo2 className="h-3 w-3" />
                             Undo
@@ -2632,21 +2439,20 @@ export default function App() {
               </section>
 
               {/* Section 5 — Rx — Medications (Editable) */}
-              <MedicationList
-                medications={prescription.medications}
-                onChange={(medications) => setPrescription((prev) => ({ ...prev, medications }))}
-                autoFixes={prescription.applied_auto_fixes}
-                onUndoAutoFix={handleUndoMedAutoFix}
-              />
+              <section className="rounded-2xl border border-border-sage bg-crisp-white p-5 shadow-sm dark:border-eucalyptus dark:bg-dark-pine">
+                <MedicationList
+                  medications={prescription.medications}
+                  onChange={(medications) => setPrescription((prev) => ({ ...prev, medications }))}
+                  autoFixes={prescription.applied_auto_fixes}
+                  onUndoAutoFix={handleUndoMedAutoFix}
+                />
+              </section>
 
               {/* Section 6 — Investigations Ordered */}
-              <section className="space-y-2">
-                <label
-                  htmlFor="investigation-input"
-                  className="block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
-                >
+              <section className="flex flex-col gap-3.5 rounded-2xl border border-border-sage bg-crisp-white p-5 shadow-sm dark:border-eucalyptus dark:bg-dark-pine">
+                <h2 className="border-b border-border-sage pb-2.5 font-serif text-[20px] leading-none text-forest-ink dark:border-eucalyptus dark:text-mint-mist">
                   Investigations Ordered
-                </label>
+                </h2>
 
                 {prescription.investigations_ordered.length > 0 && (
                   <div className="space-y-1.5">
@@ -2660,8 +2466,8 @@ export default function App() {
                             key={`${inv}-${index}`}
                             className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium ${
                               invFix
-                                ? 'border-teal-200 bg-teal-50 text-teal-900 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-200'
-                                : 'border-zinc-200 bg-zinc-100 text-zinc-800 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200'
+                                ? 'border-soft-sage/40 bg-mint-mist text-forest-ink dark:border-eucalyptus dark:bg-eucalyptus/10 dark:text-mint-mist'
+                                : 'border-border-sage bg-canvas-bg text-forest-ink dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist'
                             }`}
                             title={invFix ? `Auto-fixed from "${invFix.original_text}"` : undefined}
                           >
@@ -2672,7 +2478,7 @@ export default function App() {
                                 onClick={() =>
                                   handleUndoInvestigationAutoFix(index, invFix.original_text)
                                 }
-                                className="rounded bg-white px-1 text-[10px] font-medium text-teal-700 dark:bg-zinc-900 dark:text-teal-300"
+                                className="rounded bg-crisp-white px-1 text-[10px] font-medium text-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist"
                                 title={`Undo auto-fix (restore "${invFix.original_text}")`}
                               >
                                 Undo
@@ -2682,7 +2488,7 @@ export default function App() {
                               type="button"
                               onClick={() => handleRemoveInvestigation(index)}
                               aria-label={`Remove ${inv}`}
-                              className="inline-flex min-h-[22px] min-w-[22px] items-center justify-center rounded-full p-0.5 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-white"
+                              className="inline-flex min-h-[22px] min-w-[22px] items-center justify-center rounded-full p-0.5 text-eucalyptus hover:bg-mint-mist hover:text-forest-ink dark:text-soft-sage dark:hover:bg-eucalyptus dark:hover:text-mint-mist"
                             >
                               <X className="h-3 w-3" />
                             </button>
@@ -2706,12 +2512,12 @@ export default function App() {
                       }
                     }}
                     placeholder="Add test (e.g. HbA1c, Lipid profile)"
-                    className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-1.5 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:min-h-[36px] sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
+                    className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-border-sage bg-canvas-bg/70 px-3 py-1.5 text-base text-forest-ink placeholder:text-soft-sage focus:border-eucalyptus focus:bg-crisp-white focus:outline-none focus:ring-1 focus:ring-eucalyptus/30 sm:min-h-[36px] sm:text-sm dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:placeholder:text-eucalyptus dark:focus:bg-dark-pine"
                   />
                   <button
                     type="button"
                     onClick={handleAddInvestigation}
-                    className="min-h-[40px] shrink-0 rounded-lg border border-zinc-200 bg-white px-4 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 sm:min-h-[36px] dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                    className="min-h-[40px] shrink-0 rounded-lg border border-border-sage bg-crisp-white px-4 py-1.5 text-xs font-medium text-eucalyptus hover:bg-canvas-bg sm:min-h-[36px] dark:border-eucalyptus/80 dark:bg-deep-evergreen dark:text-mint-mist dark:hover:bg-eucalyptus"
                   >
                     Add
                   </button>
@@ -2719,8 +2525,8 @@ export default function App() {
               </section>
 
               {/* Section 7 — Advice & Follow-Up */}
-              <section className="space-y-2">
-                <h2 className="border-b border-zinc-200 pb-2 text-xs font-semibold uppercase tracking-wider text-zinc-700 dark:border-zinc-800 dark:text-zinc-300">
+              <section className="flex flex-col gap-3.5 rounded-2xl border border-border-sage bg-crisp-white p-5 shadow-sm dark:border-eucalyptus dark:bg-dark-pine">
+                <h2 className="border-b border-border-sage pb-2.5 font-serif text-[20px] leading-none text-forest-ink dark:border-eucalyptus dark:text-mint-mist">
                   Advice &amp; Follow-Up
                 </h2>
                 <textarea
@@ -2729,7 +2535,7 @@ export default function App() {
                   value={prescription.advice_and_followup}
                   onChange={(e) => handleAdviceChange(e.target.value)}
                   placeholder={'Diabetic diet\nRBS monitoring at home\nF/U after 7 days'}
-                  className="w-full resize-none overflow-hidden rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
+                  className="w-full resize-none overflow-hidden rounded-lg border border-border-sage bg-canvas-bg/70 px-3 py-2 text-base leading-relaxed text-forest-ink placeholder:text-soft-sage focus:border-eucalyptus focus:bg-crisp-white focus:outline-none focus:ring-1 focus:ring-eucalyptus/30 sm:text-sm dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:placeholder:text-eucalyptus dark:focus:bg-dark-pine"
                 />
                 <FollowUpDateBar
                   followUp={prescription.follow_up}
@@ -2744,13 +2550,14 @@ export default function App() {
               </section>
 
               {/* Section 8 — Bottom Utility Row */}
-              <section className="space-y-3 border-t border-zinc-200 pt-4 dark:border-zinc-800">
-                <div className="grid grid-cols-2 gap-2 min-[460px]:flex min-[460px]:flex-wrap min-[460px]:items-center">
+              <section className="sticky bottom-0 z-20 space-y-3 rounded-2xl border border-border-sage bg-crisp-white/85 px-4 py-3 shadow-sm backdrop-blur-lg dark:border-eucalyptus dark:bg-dark-pine/90">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={isSavingRecord}
                     onClick={() => void handleSaveRecord()}
-                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-60 sm:min-h-[36px] dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+                    className="inline-flex items-center gap-2 rounded-xl bg-dark-pine px-4 py-2.5 text-[13px] font-semibold text-mint-mist shadow-sm transition-colors duration-150 hover:bg-deep-evergreen disabled:opacity-60 dark:bg-mint-mist dark:text-forest-ink dark:hover:bg-soft-sage"
                   >
                     <Save className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate">
@@ -2768,38 +2575,56 @@ export default function App() {
                       setActiveTab('records');
                       bumpRecords();
                     }}
-                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 sm:min-h-[36px] dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-border-sage bg-crisp-white px-3 py-2.5 text-[12px] font-semibold text-forest-ink transition-colors duration-150 hover:bg-mint-mist/40 dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:hover:bg-eucalyptus"
                   >
-                    <History className="h-3.5 w-3.5 shrink-0" />
+                    <History className="h-4 w-4 shrink-0 text-eucalyptus dark:text-soft-sage" />
                     <span>History</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => setShowRawOcr((prev) => !prev)}
-                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 sm:min-h-[36px] dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    onClick={() => triggerCleanPrint(false)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-border-sage bg-crisp-white px-3 py-2.5 text-[12px] font-semibold text-forest-ink transition-colors duration-150 hover:bg-mint-mist/40 dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:hover:bg-eucalyptus"
                   >
-                    <FileText className="h-3.5 w-3.5 shrink-0" />
-                    <span>Raw OCR</span>
+                    <Printer className="h-4 w-4 shrink-0 text-eucalyptus dark:text-soft-sage" />
+                    <span>Print / PDF</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={handleClearForm}
-                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-500 hover:border-red-300 hover:bg-red-50 hover:text-red-700 min-[460px]:ml-auto sm:min-h-[36px] dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-red-500/40 dark:hover:bg-red-500/10 dark:hover:text-red-400"
+                    onClick={() => setPrintModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-border-sage bg-crisp-white px-3 py-2.5 text-[12px] font-semibold text-forest-ink transition-colors duration-150 hover:bg-mint-mist/40 dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:hover:bg-eucalyptus"
                   >
-                    <RotateCcw className="h-3.5 w-3.5 shrink-0" />
-                    <span>Clear Form</span>
+                    <SlidersHorizontal className="h-4 w-4 shrink-0 text-eucalyptus dark:text-soft-sage" />
+                    <span>Margins</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowRawOcr((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-border-sage bg-crisp-white px-3 py-2.5 text-[12px] font-semibold text-forest-ink transition-colors duration-150 hover:bg-mint-mist/40 dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:hover:bg-eucalyptus"
+                  >
+                    <FileText className="h-4 w-4 shrink-0 text-eucalyptus dark:text-soft-sage" />
+                    <span>Raw OCR</span>
+                  </button>
+                </div>
+
+                  <button
+                    type="button"
+                    onClick={handleClearForm}
+                    className="rounded-xl px-3 py-2 text-[12px] font-semibold text-eucalyptus transition-colors duration-150 hover:bg-mint-mist/40 hover:text-forest-ink dark:text-soft-sage dark:hover:bg-deep-evergreen dark:hover:text-mint-mist"
+                  >
+                    Clear Form
                   </button>
                 </div>
 
                 {showRawOcr && (
-                  <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 font-mono text-xs text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-300">
+                  <div className="space-y-2 rounded-lg border border-border-sage bg-canvas-bg p-3 font-mono text-xs text-forest-ink dark:border-eucalyptus dark:bg-deep-evergreen/70 dark:text-soft-sage">
                     {hasRawOcr ? (
                       <>
                         {prescription.raw_transcription && (
                           <div>
-                            <div className="mb-1 font-sans text-[10px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                            <div className="mb-1 font-sans text-[10px] font-medium uppercase tracking-wider text-eucalyptus dark:text-soft-sage">
                               Raw Transcription
                             </div>
                             <pre className="whitespace-pre-wrap break-words leading-relaxed">
@@ -2808,7 +2633,7 @@ export default function App() {
                           </div>
                         )}
                         {prescription.unclear_or_missed_notes.length > 0 && (
-                          <div className="border-t border-zinc-200 pt-2 dark:border-zinc-800">
+                          <div className="border-t border-border-sage pt-2 dark:border-eucalyptus">
                             <div className="mb-1 font-sans text-[10px] font-medium uppercase tracking-wider text-amber-700 dark:text-amber-400">
                               Unclear or Missed Notes
                             </div>
@@ -2821,7 +2646,7 @@ export default function App() {
                         )}
                       </>
                     ) : (
-                      <span className="font-sans text-zinc-500 dark:text-zinc-400">
+                      <span className="font-sans text-eucalyptus dark:text-soft-sage">
                         No raw OCR text available yet.
                       </span>
                     )}
@@ -2838,7 +2663,7 @@ export default function App() {
             animate={{ opacity: 1, x: 0 }}
             exit={{ opacity: 0, x: 16 }}
             transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            className="w-full min-w-0"
+            className="mx-auto w-full min-w-0 max-w-[1440px] px-4 py-5 min-[680px]:px-5"
           >
             <PastRecordsView
               key={currentUser.id}
@@ -2858,74 +2683,6 @@ export default function App() {
         </AnimatePresence>
       </div>
 
-      {/* AI Provider & API Key Modal (kept mounted so model discovery runs smoothly) */}
-      <motion.div
-        initial={false}
-        animate={aiModalOpen ? { opacity: 1 } : { opacity: 0 }}
-        transition={{ duration: 0.16 }}
-        className={
-          aiModalOpen
-            ? 'fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs print:hidden'
-            : 'pointer-events-none hidden'
-        }
-        onClick={(e) => {
-          if (e.target === e.currentTarget) {
-            setAiModalOpen(false);
-          }
-        }}
-      >
-        <motion.div
-          role="dialog"
-          aria-modal="true"
-          aria-label="AI Provider & API Key Settings"
-          initial={false}
-          animate={
-            aiModalOpen ? { opacity: 1, scale: 1, y: 0 } : { opacity: 0, scale: 0.96, y: 8 }
-          }
-          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-          className="w-full max-w-lg space-y-4 rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-[#111113]"
-        >
-          <div className="flex items-start justify-between gap-3 border-b border-zinc-200 pb-3 dark:border-zinc-800">
-            <div>
-              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                AI Provider &amp; API Key
-              </h2>
-              <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                Keys are encrypted per account on the server — never stored in your browser.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setAiModalOpen(false)}
-              aria-label="Close AI settings"
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-
-          <ApiKeyBar
-            key={currentUser.id}
-            provider={provider}
-            modelName={modelName}
-            baseUrl={baseUrl}
-            savedSetting={savedSettingForProvider}
-            settingsLoaded={settingsLoaded}
-            isSaving={isSavingKey}
-            isTesting={isTestingKey}
-            onProviderChange={handleProviderChange}
-            onModelNameChange={setModelName}
-            onBaseUrlChange={setBaseUrl}
-            onSaveKey={handleSaveKey}
-            onTestKey={handleTestKey}
-            onSavedSettingUpdate={handleSavedSettingUpdate}
-            onSavedSettingDelete={handleSavedSettingDelete}
-            onNotifyError={(msg) => showToast('error', msg)}
-            onNotifySuccess={(msg) => showToast('success', msg)}
-          />
-        </motion.div>
-      </motion.div>
-
       {/* Change Password Modal */}
       <AnimatePresence>
       {passwordModalOpen && (
@@ -2934,7 +2691,7 @@ export default function App() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs print:hidden"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-forest-ink/70 p-4 backdrop-blur-xs print:hidden"
         >
           <motion.form
             initial={{ opacity: 0, scale: 0.96, y: 10 }}
@@ -2942,18 +2699,18 @@ export default function App() {
             exit={{ opacity: 0, scale: 0.96, y: 10 }}
             transition={{ type: 'spring', stiffness: 420, damping: 32 }}
             onSubmit={(e) => void handleChangePasswordSubmit(e)}
-            className="w-full max-w-sm space-y-4 rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-[#111113]"
+            className="w-full max-w-sm space-y-4 rounded-xl border border-border-sage bg-crisp-white p-5 shadow-2xl dark:border-eucalyptus dark:bg-dark-pine"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-zinc-900 text-white dark:bg-zinc-800 dark:text-zinc-100">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-dark-pine text-mint-mist dark:bg-deep-evergreen dark:text-mint-mist">
                   <KeyRound className="h-4 w-4" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  <h2 className="text-sm font-semibold text-forest-ink dark:text-mint-mist">
                     Change Password
                   </h2>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  <p className="text-xs text-eucalyptus dark:text-soft-sage">
                     Updating revokes other signed-in sessions.
                   </p>
                 </div>
@@ -2965,7 +2722,7 @@ export default function App() {
                   setPasswordError(null);
                 }}
                 aria-label="Close modal"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-soft-sage hover:bg-canvas-bg hover:text-eucalyptus dark:hover:bg-deep-evergreen dark:hover:text-mint-mist"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2975,7 +2732,7 @@ export default function App() {
               <div>
                 <label
                   htmlFor="current-password"
-                  className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
+                  className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-eucalyptus dark:text-soft-sage"
                 >
                   Current Password
                 </label>
@@ -2990,14 +2747,14 @@ export default function App() {
                     if (passwordError) setPasswordError(null);
                   }}
                   placeholder="Enter current password"
-                  className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:bg-zinc-900"
+                  className="min-h-[42px] w-full rounded-lg border border-border-sage bg-canvas-bg/70 px-3 py-2 text-base text-forest-ink placeholder:text-soft-sage focus:border-eucalyptus focus:bg-crisp-white focus:outline-none focus:ring-1 focus:ring-eucalyptus/30 sm:text-sm dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:focus:bg-dark-pine"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="new-password"
-                  className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
+                  className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-eucalyptus dark:text-soft-sage"
                 >
                   New Password
                 </label>
@@ -3011,14 +2768,14 @@ export default function App() {
                     if (passwordError) setPasswordError(null);
                   }}
                   placeholder="Minimum 8 characters"
-                  className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:bg-zinc-900"
+                  className="min-h-[42px] w-full rounded-lg border border-border-sage bg-canvas-bg/70 px-3 py-2 text-base text-forest-ink placeholder:text-soft-sage focus:border-eucalyptus focus:bg-crisp-white focus:outline-none focus:ring-1 focus:ring-eucalyptus/30 sm:text-sm dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:focus:bg-dark-pine"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="confirm-new-password"
-                  className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400"
+                  className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-eucalyptus dark:text-soft-sage"
                 >
                   Confirm New Password
                 </label>
@@ -3032,7 +2789,7 @@ export default function App() {
                     if (passwordError) setPasswordError(null);
                   }}
                   placeholder="Re-enter new password"
-                  className="min-h-[42px] w-full rounded-lg border border-zinc-200 bg-zinc-100/70 px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-500/30 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:bg-zinc-900"
+                  className="min-h-[42px] w-full rounded-lg border border-border-sage bg-canvas-bg/70 px-3 py-2 text-base text-forest-ink placeholder:text-soft-sage focus:border-eucalyptus focus:bg-crisp-white focus:outline-none focus:ring-1 focus:ring-eucalyptus/30 sm:text-sm dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist dark:focus:bg-dark-pine"
                 />
               </div>
             </div>
@@ -3048,14 +2805,14 @@ export default function App() {
                   setPasswordModalOpen(false);
                   setPasswordError(null);
                 }}
-                className="flex min-h-[40px] flex-1 items-center justify-center rounded-lg border border-zinc-200 bg-white px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                className="flex min-h-[40px] flex-1 items-center justify-center rounded-lg border border-border-sage bg-crisp-white px-4 py-2 text-sm font-medium text-eucalyptus hover:bg-canvas-bg dark:border-eucalyptus/80 dark:bg-deep-evergreen dark:text-mint-mist dark:hover:bg-eucalyptus"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={isChangingPassword}
-                className="flex min-h-[40px] flex-1 items-center justify-center rounded-lg bg-teal-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-teal-500 disabled:opacity-60"
+                className="flex min-h-[40px] flex-1 items-center justify-center rounded-lg bg-dark-pine px-4 py-2 text-sm font-medium text-mint-mist transition hover:bg-eucalyptus disabled:opacity-60"
               >
                 {isChangingPassword ? 'Updating...' : 'Update'}
               </button>
@@ -3068,7 +2825,7 @@ export default function App() {
       {/* Mobile-Native Fixed Bottom Tab Bar (< 680px only, solid opaque surface) */}
       <nav
         aria-label="Mobile Navigation"
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white pb-[max(10px,env(safe-area-inset-bottom))] min-[680px]:hidden dark:border-zinc-800 dark:bg-[#111113] print:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-border-sage bg-crisp-white pb-[max(10px,env(safe-area-inset-bottom))] min-[680px]:hidden dark:border-eucalyptus dark:bg-dark-pine print:hidden"
       >
         <div className="mx-auto grid max-w-md grid-cols-2 px-2 pt-1">
           <button
@@ -3077,15 +2834,15 @@ export default function App() {
             onClick={() => setActiveTab('editor')}
             className={`relative flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium transition ${
               activeTab === 'editor'
-                ? 'text-teal-600 dark:text-teal-400'
-                : 'text-zinc-500 active:bg-zinc-100 dark:text-zinc-400 dark:active:bg-zinc-800'
+                ? 'text-eucalyptus dark:text-soft-sage'
+                : 'text-eucalyptus active:bg-canvas-bg dark:text-soft-sage dark:active:bg-deep-evergreen'
             }`}
           >
             {activeTab === 'editor' && (
               <motion.span
                 layoutId="mobileNavIndicator"
                 transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                className="absolute top-0 h-0.5 w-10 rounded-full bg-teal-600 dark:bg-teal-400"
+                className="absolute top-0 h-0.5 w-10 rounded-full bg-dark-pine dark:bg-mint-mist"
               />
             )}
             <ScanLine className="h-5 w-5" />
@@ -3101,21 +2858,21 @@ export default function App() {
             }}
             className={`relative flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium transition ${
               activeTab === 'records'
-                ? 'text-teal-600 dark:text-teal-400'
-                : 'text-zinc-500 active:bg-zinc-100 dark:text-zinc-400 dark:active:bg-zinc-800'
+                ? 'text-eucalyptus dark:text-soft-sage'
+                : 'text-eucalyptus active:bg-canvas-bg dark:text-soft-sage dark:active:bg-deep-evergreen'
             }`}
           >
             {activeTab === 'records' && (
               <motion.span
                 layoutId="mobileNavIndicator"
                 transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                className="absolute top-0 h-0.5 w-10 rounded-full bg-teal-600 dark:bg-teal-400"
+                className="absolute top-0 h-0.5 w-10 rounded-full bg-dark-pine dark:bg-mint-mist"
               />
             )}
             <span className="relative inline-flex">
               <Users className="h-5 w-5" />
               {patientCount > 0 && (
-                <span className="absolute -right-3 -top-1.5 min-w-[16px] rounded-full bg-teal-600 px-1 text-center text-[9px] font-semibold leading-4 text-white">
+                <span className="absolute -right-3 -top-1.5 min-w-[16px] rounded-full bg-dark-pine px-1 text-center text-[9px] font-semibold leading-4 text-mint-mist">
                   {patientCount}
                 </span>
               )}
@@ -3153,7 +2910,7 @@ export default function App() {
       />
 
       {/* Dedicated Print-Only Clinical Sheet */}
-      <div className="hidden bg-white text-black print:block print:bg-white print:text-black">
+      <div className="hidden bg-crisp-white text-black print:block print:bg-crisp-white print:text-black">
         <PrintView
           prescription={prescription}
           printSettings={printSettings}

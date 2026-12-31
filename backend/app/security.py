@@ -59,7 +59,11 @@ def _get_fernet_key_bytes() -> bytes:
         return env_key.encode("utf-8")
 
     if is_strict_prod():
-        raise HardRequirementError("FERNET_KEY is required in production")
+        secret = get_auth_secret()
+        if secret:
+            digest = hashlib.sha256(f"dococr-fernet-v1:{secret}".encode("utf-8")).digest()
+            return base64.urlsafe_b64encode(digest)
+        raise HardRequirementError("AUTH_SECRET is required in production")
 
     key_path = Path(get_fernet_key_file())
     if key_path.exists():
@@ -274,6 +278,8 @@ def _get_session_signing_key() -> bytes:
     secret = get_auth_secret()
     if secret:
         return hashlib.sha256(secret.encode("utf-8")).digest()
+    if is_strict_prod():
+        raise HardRequirementError("AUTH_SECRET is required in production")
     return hmac.new(_get_fernet_key_bytes(), b"dococr-session-v1", hashlib.sha256).digest()
 
 

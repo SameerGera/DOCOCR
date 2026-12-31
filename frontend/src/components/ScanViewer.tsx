@@ -175,11 +175,11 @@ export default function ScanViewer({
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-      className="min-w-0 overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-zinc-800/80 dark:bg-[#111113]"
+      className="min-w-0 overflow-hidden rounded-xl border border-border-sage bg-crisp-white dark:border-eucalyptus/80 dark:bg-dark-pine"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-3 py-2 dark:border-zinc-800/80 dark:bg-[#111113]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-sage bg-canvas-bg px-3 py-2 dark:border-eucalyptus/80 dark:bg-dark-pine">
         <span
-          className="truncate text-xs font-medium text-zinc-700 dark:text-zinc-300"
+          className="truncate text-xs font-medium text-eucalyptus dark:text-soft-sage"
           title={file.name}
         >
           Original Scan
@@ -192,12 +192,12 @@ export default function ScanViewer({
             disabled={zoom <= MIN_ZOOM}
             title="Zoom out"
             aria-label="Zoom Out"
-            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-transparent text-zinc-500 transition hover:border-zinc-200 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-35 sm:min-h-[28px] sm:min-w-[28px] dark:text-zinc-400 dark:hover:border-zinc-700/80 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-transparent text-eucalyptus transition hover:border-border-sage hover:bg-canvas-bg hover:text-forest-ink disabled:opacity-35 sm:min-h-[28px] sm:min-w-[28px] dark:text-soft-sage dark:hover:border-eucalyptus dark:hover:bg-deep-evergreen dark:hover:text-mint-mist"
           >
             <ZoomOut className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </button>
 
-          <span className="min-w-[2.75rem] text-center text-[11px] font-medium tabular-nums text-zinc-600 dark:text-zinc-400">
+          <span className="min-w-[2.75rem] text-center text-[11px] font-medium tabular-nums text-eucalyptus dark:text-soft-sage">
             {Math.round(zoom * 100)}%
           </span>
 
@@ -207,19 +207,19 @@ export default function ScanViewer({
             disabled={zoom >= MAX_ZOOM}
             title="Zoom in"
             aria-label="Zoom In"
-            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-transparent text-zinc-500 transition hover:border-zinc-200 hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-35 sm:min-h-[28px] sm:min-w-[28px] dark:text-zinc-400 dark:hover:border-zinc-700/80 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-transparent text-eucalyptus transition hover:border-border-sage hover:bg-canvas-bg hover:text-forest-ink disabled:opacity-35 sm:min-h-[28px] sm:min-w-[28px] dark:text-soft-sage dark:hover:border-eucalyptus dark:hover:bg-deep-evergreen dark:hover:text-mint-mist"
           >
             <ZoomIn className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </button>
 
-          <span className="mx-0.5 h-4 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true" />
+          <span className="mx-0.5 h-4 w-px bg-mint-mist dark:bg-deep-evergreen" aria-hidden="true" />
 
           <button
             type="button"
             onClick={handleRotate}
             title="Rotate 90°"
             aria-label="Rotate 90 deg"
-            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-transparent text-zinc-500 transition hover:border-zinc-200 hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-[28px] sm:min-w-[28px] dark:text-zinc-400 dark:hover:border-zinc-700/80 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-transparent text-eucalyptus transition hover:border-border-sage hover:bg-canvas-bg hover:text-forest-ink sm:min-h-[28px] sm:min-w-[28px] dark:text-soft-sage dark:hover:border-eucalyptus dark:hover:bg-deep-evergreen dark:hover:text-mint-mist"
           >
             <RotateCw className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </button>
@@ -229,7 +229,7 @@ export default function ScanViewer({
             onClick={handleReset}
             title="Reset zoom and rotation"
             aria-label="Reset"
-            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-transparent text-zinc-500 transition hover:border-zinc-200 hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-[28px] sm:min-w-[28px] dark:text-zinc-400 dark:hover:border-zinc-700/80 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-transparent text-eucalyptus transition hover:border-border-sage hover:bg-canvas-bg hover:text-forest-ink sm:min-h-[28px] sm:min-w-[28px] dark:text-soft-sage dark:hover:border-eucalyptus dark:hover:bg-deep-evergreen dark:hover:text-mint-mist"
           >
             <RotateCcw className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </button>
@@ -239,7 +239,7 @@ export default function ScanViewer({
               type="button"
               disabled={isScanning}
               onClick={() => onRescanRotated(rotation)}
-              className="ml-1 inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-teal-600 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-teal-500 disabled:opacity-60 sm:min-h-[28px]"
+              className="ml-1 inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-dark-pine px-2.5 py-1 text-xs font-medium text-mint-mist transition hover:bg-eucalyptus disabled:opacity-60 sm:min-h-[28px]"
             >
               <ScanLine className="h-3.5 w-3.5" />
               <span>Re-scan</span>
@@ -254,7 +254,7 @@ export default function ScanViewer({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
-        className="relative flex max-h-[75vh] min-h-[280px] touch-none select-none items-center justify-center overflow-hidden bg-zinc-200/70 p-4 dark:bg-[#09090B]"
+        className="relative flex max-h-[75vh] min-h-[280px] touch-none select-none items-center justify-center overflow-hidden bg-preview-mat p-4 dark:bg-forest-ink"
       >
         {objectUrl && (
           <img
@@ -271,7 +271,7 @@ export default function ScanViewer({
         )}
       </div>
 
-      <p className="border-t border-zinc-200 bg-zinc-50 px-3 py-1.5 text-center text-[11px] text-zinc-500 dark:border-zinc-800/80 dark:bg-[#111113] dark:text-zinc-500">
+      <p className="border-t border-border-sage bg-canvas-bg px-3 py-1.5 text-center text-[11px] text-eucalyptus dark:border-eucalyptus/80 dark:bg-dark-pine dark:text-eucalyptus">
         Pinch, double-tap, or drag to inspect handwriting
       </p>
     </motion.div>

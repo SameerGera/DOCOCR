@@ -1,6 +1,5 @@
 import type {
   ChangePasswordRequest,
-  DeleteApiKeyResponse,
   DeletePrescriptionResponse,
   ExtractMeta,
   ExtractOptions,
@@ -8,11 +7,8 @@ import type {
   HealthResponse,
   LearnCorrectionsRequest,
   LearnCorrectionsResponse,
-  ListModelsRequest,
-  ListModelsResponse,
   LoginRequest,
   LogoutResponse,
-  MaskedProviderSetting,
   OcrCorrectionRecord,
   PatientHistoryGroup,
   PatientVisitsResponse,
@@ -20,15 +16,8 @@ import type {
   PrescriptionRecord,
   PrescriptionSummary,
   PrintSettings,
-  ProviderType,
   RegisterRequest,
-  SaveApiKeyRequest,
-  SaveApiKeyResponse,
-  SettingsListResponse,
-  TestApiKeyRequest,
-  TestApiKeyResponse,
   TimeSyncResponse,
-  UpdateModelRequest,
   UserPublic,
 } from '../types/prescription';
 
@@ -218,48 +207,6 @@ export function changePassword(payload: ChangePasswordRequest): Promise<UserPubl
   });
 }
 
-export function getApiKeySettings(): Promise<SettingsListResponse> {
-  return requestJson<SettingsListResponse>('/api/v1/settings/api-key');
-}
-
-export function saveApiKey(payload: SaveApiKeyRequest): Promise<SaveApiKeyResponse> {
-  return requestJson<SaveApiKeyResponse>('/api/v1/settings/api-key', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-}
-
-export function deleteApiKey(provider: ProviderType): Promise<DeleteApiKeyResponse> {
-  return requestJson<DeleteApiKeyResponse>(`/api/v1/settings/api-key/${provider}`, {
-    method: 'DELETE',
-  });
-}
-
-export function testApiKey(payload: TestApiKeyRequest): Promise<TestApiKeyResponse> {
-  return requestJson<TestApiKeyResponse>('/api/v1/settings/test-key', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-}
-
-export function fetchProviderModels(payload: ListModelsRequest): Promise<ListModelsResponse> {
-  return requestJson<ListModelsResponse>('/api/v1/settings/models', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-}
-
-export function updateSavedModel(payload: UpdateModelRequest): Promise<MaskedProviderSetting> {
-  return requestJson<MaskedProviderSetting>('/api/v1/settings/model', {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-}
-
 export async function extractPrescription(
   file: File,
   options?: ExtractOptions
@@ -268,15 +215,6 @@ export async function extractPrescription(
   const formData = new FormData();
   formData.append('file', file);
   formData.append('read_mode', mode);
-  if (options?.provider) {
-    formData.append('provider', options.provider);
-  }
-  if (options?.model_name) {
-    formData.append('model_name', options.model_name);
-  }
-  if (options?.base_url) {
-    formData.append('base_url', options.base_url);
-  }
 
   const timeoutMs = mode === 'deep' ? 118_000 : 85_000;
   const controller = new AbortController();
@@ -326,7 +264,7 @@ export async function extractPrescription(
   if (!response.ok) {
     let fallback = `Request failed with status ${response.status}`;
     if (response.status === 503) {
-      fallback = 'Provider is temporarily overloaded (503). Tap Retry in a few seconds.';
+      fallback = 'Scanning service temporarily unavailable';
     } else if (response.status === 504) {
       fallback =
         mode === 'deep'

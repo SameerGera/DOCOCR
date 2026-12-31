@@ -136,9 +136,57 @@ def get_missing_hard_requirements() -> list[str]:
         missing.append("TURSO_DATABASE_URL (missing or invalid Turso URL)")
     if not get_turso_auth_token():
         missing.append("TURSO_AUTH_TOKEN (missing)")
-    if not is_valid_fernet_key(get_fernet_key_env()):
-        missing.append("FERNET_KEY (missing or invalid 32-byte urlsafe-base64 Fernet key)")
+    secret = get_auth_secret()
+    if not secret or len(secret) < 32:
+        missing.append("AUTH_SECRET (missing or shorter than 32 characters)")
+    if not get_registration_code():
+        missing.append("REGISTRATION_CODE (or APP_ACCESS_PIN) is required")
     return missing
+
+
+DEFAULT_LLM_PROVIDER = "deepseek"
+DEFAULT_LLM_MODEL = "deepseek-flash"
+DEFAULT_LLM_BASE_URL = "https://api.deepseek.com/v1"
+
+
+def get_llm_provider() -> str:
+    """Return the server-side Vision LLM provider (default: deepseek)."""
+    return _clean_env_value(os.getenv("LLM_PROVIDER", "")) or DEFAULT_LLM_PROVIDER
+
+
+def get_llm_model() -> str:
+    """Return the server-side Vision LLM model (default: deepseek-flash)."""
+    return _clean_env_value(os.getenv("LLM_MODEL", "")) or DEFAULT_LLM_MODEL
+
+
+def get_llm_api_key() -> str:
+    """Return the server-side LLM API key, accepting DEEPSEEK_API_KEY as an alias."""
+    return _find_env_var("LLM_API_KEY", ("DEEPSEEK_API_KEY",))
+
+
+def get_llm_base_url() -> str:
+    """Return the OpenAI-compatible Vision LLM base URL."""
+    return _clean_env_value(os.getenv("LLM_BASE_URL", "")) or DEFAULT_LLM_BASE_URL
+
+
+def get_fallback_llm_provider() -> str:
+    """Return optional fallback provider; empty when unset."""
+    return _clean_env_value(os.getenv("FALLBACK_LLM_PROVIDER", ""))
+
+
+def get_fallback_llm_model() -> str:
+    """Return optional fallback model; empty when unset."""
+    return _clean_env_value(os.getenv("FALLBACK_LLM_MODEL", ""))
+
+
+def get_fallback_llm_api_key() -> str:
+    """Return optional fallback LLM API key; empty when unset."""
+    return _clean_env_value(os.getenv("FALLBACK_LLM_API_KEY", ""))
+
+
+def get_fallback_llm_base_url() -> str:
+    """Return optional fallback LLM base URL; empty when unset."""
+    return _clean_env_value(os.getenv("FALLBACK_LLM_BASE_URL", ""))
 
 
 def get_allowed_origins() -> list[str]:
@@ -156,7 +204,7 @@ def get_app_access_pin() -> str:
 
 
 def get_auth_secret() -> str:
-    """Return optional HMAC signing secret for session cookies from AUTH_SECRET."""
+    """Return HMAC signing secret for session cookies from AUTH_SECRET."""
     return _clean_env_value(os.getenv("AUTH_SECRET", ""))
 
 

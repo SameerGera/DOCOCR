@@ -1,4 +1,4 @@
-"""Multi-provider Vision LLM router supporting Gemini, OpenAI, Anthropic, and OpenRouter."""
+"""Multi-provider Vision LLM router supporting DeepSeek, Gemini, OpenAI, Anthropic, and OpenRouter."""
 
 from __future__ import annotations
 
@@ -13,7 +13,17 @@ from typing import Any, Optional
 import httpx
 from pydantic import ValidationError
 
-from app.config import is_vercel
+from app.config import (
+    get_fallback_llm_api_key,
+    get_fallback_llm_base_url,
+    get_fallback_llm_model,
+    get_fallback_llm_provider,
+    get_llm_api_key,
+    get_llm_base_url,
+    get_llm_model,
+    get_llm_provider,
+    is_vercel,
+)
 from app.schemas import PrescriptionExtractionResponse
 from app.security import redact_secret, validate_base_url
 from app.services.prompts import (
@@ -73,6 +83,7 @@ def _sanitize_gemini_schema(node: Any) -> Any:
     return cleaned
 
 DEFAULT_MODELS: dict[str, str] = {
+    "deepseek": "deepseek-flash",
     "gemini": "gemini-2.5-flash",
     "openai": "gpt-4o",
     "anthropic": "claude-sonnet-4-5",
@@ -81,7 +92,10 @@ DEFAULT_MODELS: dict[str, str] = {
 
 OPENROUTER_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+DEEPSEEK_DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 ANTHROPIC_VERSION = "2023-06-01"
+_OPENAI_COMPATIBLE_PROVIDERS = frozenset({"openai", "openrouter", "deepseek"})
+_TRANSIENT_LLM_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
 _VERSION_RE = re.compile(r"(\d+)(?:\.(\d+))?")
@@ -718,16 +732,21 @@ async def _invoke_provider(
                         state=state,
                     )
 
-                if normalized in ("openai", "openrouter"):
+                if normalized in _OPENAI_COMPATIBLE_PROVIDERS:
                     validated_base = None
                     if base_url:
                         try:
                             validated_base = validate_base_url(base_url)
                         except ValueError as exc:
                             raise LLMProviderError(400, str(exc), secret=api_key) from exc
-                    resolved_base = validated_base or (
-                        OPENROUTER_DEFAULT_BASE_URL if normalized == "openrouter" else OPENAI_DEFAULT_BASE_URL
-                    )
+                    if validated_base:
+                        resolved_base = validated_base
+                    elif normalized == "openrouter":
+                        resolved_base = OPENROUTER_DEFAULT_BASE_URL
+                    elif normalized == "deepseek":
+                        resolved_base = DEEPSEEK_DEFAULT_BASE_URL
+                    else:
+                        resolved_base = OPENAI_DEFAULT_BASE_URL
                     url = f"{resolved_base}/chat/completions"
                     headers = {
                         "Authorization": f"Bearer {api_key}",
@@ -1045,6 +1064,103 @@ async def extract_prescription(
         req_id=req_id,
     )
     return result
+
+
+def is_transient_llm_error(exc: LLMProviderError) -> bool:
+    """Return True for retryable upstream failures (429 / 5xx / timeout)."""
+    return exc.status_code in _TRANSIENT_LLM_STATUS_CODES
+
+
+def _resolved_server_base_url(provider: str, configured: str) -> Optional[str]:
+    cleaned = (configured or "").strip()
+    if cleaned:
+        return cleaned
+    normalized = provider.strip().lower()
+    if normalized == "deepseek":
+        return DEEPSEEK_DEFAULT_BASE_URL
+    if normalized == "openrouter":
+        return OPENROUTER_DEFAULT_BASE_URL
+    if normalized == "openai":
+        return OPENAI_DEFAULT_BASE_URL
+    return None
+
+
+def get_primary_llm_config() -> dict[str, Optional[str]]:
+    """Return the server-side primary Vision LLM configuration."""
+    provider = get_llm_provider()
+    return {
+        "provider": provider,
+        "api_key": get_llm_api_key(),
+        "model": get_llm_model() or resolve_default_model(provider),
+        "base_url": _resolved_server_base_url(provider, get_llm_base_url()),
+    }
+
+
+def get_fallback_llm_config() -> Optional[dict[str, Optional[str]]]:
+    """Return fallback provider config when FALLBACK_LLM_API_KEY is set."""
+    api_key = get_fallback_llm_api_key()
+    if not api_key:
+        return None
+    provider = get_fallback_llm_provider() or "openai"
+    model = get_fallback_llm_model() or resolve_default_model(provider)
+    return {
+        "provider": provider,
+        "api_key": api_key,
+        "model": model,
+        "base_url": _resolved_server_base_url(provider, get_fallback_llm_base_url()),
+    }
+
+
+async def extract_with_configured_llm(
+    image_b64: str,
+    mime_type: str,
+    read_mode: str = "fast",
+    corrections: Optional[list[dict[str, Any]]] = None,
+    req_id: str = "-",
+) -> tuple[PrescriptionExtractionResponse, bool]:
+    """Extract using server-side LLM config, retrying once on a configured fallback."""
+    primary = get_primary_llm_config()
+    api_key = (primary.get("api_key") or "").strip()
+    if not api_key:
+        raise LLMProviderError(503, "AI service not configured on server")
+
+    provider = str(primary["provider"] or "deepseek")
+    model = primary.get("model")
+    base_url = primary.get("base_url")
+    try:
+        return await extract_prescription_with_meta(
+            image_b64=image_b64,
+            mime_type=mime_type,
+            provider=provider,
+            api_key=api_key,
+            model=model,
+            base_url=base_url,
+            read_mode=read_mode,
+            corrections=corrections,
+            req_id=req_id,
+        )
+    except LLMProviderError as exc:
+        fallback = get_fallback_llm_config()
+        if fallback is None or not is_transient_llm_error(exc):
+            raise
+        logger.warning(
+            "llm_fallback req_id=%s primary=%s status=%d fallback=%s",
+            req_id,
+            provider,
+            exc.status_code,
+            fallback["provider"],
+        )
+        return await extract_prescription_with_meta(
+            image_b64=image_b64,
+            mime_type=mime_type,
+            provider=str(fallback["provider"] or "openai"),
+            api_key=str(fallback["api_key"] or ""),
+            model=fallback.get("model"),
+            base_url=fallback.get("base_url"),
+            read_mode=read_mode,
+            corrections=corrections,
+            req_id=req_id,
+        )
 
 
 async def test_api_key(

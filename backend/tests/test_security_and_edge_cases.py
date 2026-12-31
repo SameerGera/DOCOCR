@@ -53,64 +53,6 @@ def test_key_sanitization_handles_aq_aiza_quotes_and_wrong_provider() -> None:
         sanitize_and_validate_api_key("gemini", "sk-proj-1234567890abcdef")
 
 
-def test_verify_before_save_preserves_existing_valid_key(
-    api_client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def good_list(provider: str, api_key: str, base_url: str | None = None):
-        return [{"id": "gemini-2.5-flash", "display_name": "Gemini 2.5 Flash"}]
-
-    monkeypatch.setattr("app.routers.settings.list_provider_models", good_list)
-
-    save_ok = api_client.post(
-        "/api/v1/settings/api-key",
-        json={"provider": "gemini", "api_key": "AQ.ValidOriginalKey12345", "set_active": True},
-    )
-    assert save_ok.status_code == 200
-    assert save_ok.json()["masked_key"] == "AQ.V...2345"
-    assert save_ok.json()["models"] == [
-        {"id": "gemini-2.5-flash", "display_name": "Gemini 2.5 Flash"}
-    ]
-
-    async def bad_list(provider: str, api_key: str, base_url: str | None = None):
-        raise LLMProviderError(401, "Invalid or unauthorized API key for provider")
-
-    monkeypatch.setattr("app.routers.settings.list_provider_models", bad_list)
-
-    save_bad = api_client.post(
-        "/api/v1/settings/api-key",
-        json={"provider": "gemini", "api_key": "AQ.InvalidReplacement999", "set_active": True},
-    )
-    assert save_bad.status_code == 401
-
-    get_res = api_client.get("/api/v1/settings/api-key")
-    assert get_res.status_code == 200
-    assert get_res.json()["providers"][0]["masked_key"] == "AQ.V...2345"
-
-
-def test_delete_api_key_removes_stored_key(
-    api_client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def fake_list(provider: str, api_key: str, base_url: str | None = None):
-        return [{"id": "gemini-2.5-flash", "display_name": "Gemini 2.5 Flash"}]
-
-    monkeypatch.setattr("app.routers.settings.list_provider_models", fake_list)
-
-    api_client.post(
-        "/api/v1/settings/api-key",
-        json={"provider": "gemini", "api_key": "AIzaSyDeleteMeKey12345", "set_active": True},
-    )
-
-    del_res = api_client.delete("/api/v1/settings/api-key/gemini")
-    assert del_res.status_code == 200
-    assert del_res.json() == {"deleted": True, "provider": "gemini"}
-
-    get_res = api_client.get("/api/v1/settings/api-key")
-    assert get_res.status_code == 200
-    assert get_res.json()["providers"] == []
-
-
 @pytest.mark.parametrize(
     "bad_url",
     [
@@ -128,14 +70,8 @@ def test_ssrf_guard_rejects_unsafe_urls_and_accepts_public_https(
     with pytest.raises(ValueError, match="public HTTPS"):
         validate_base_url(bad_url)
 
-    res = api_client.post(
-        "/api/v1/settings/models",
-        json={"provider": "openrouter", "base_url": bad_url},
-    )
-    assert res.status_code == 400
-    assert "public HTTPS" in res.json()["detail"]
-
     assert validate_base_url("https://openrouter.ai/api/v1") == "https://openrouter.ai/api/v1"
+    assert validate_base_url("https://api.deepseek.com/v1") == "https://api.deepseek.com/v1"
 
 
 def test_registration_code_enforces_invite_only_signup(
@@ -189,7 +125,7 @@ def test_registration_code_enforces_invite_only_signup(
 
 
 def test_security_and_nocache_headers_present(api_client: TestClient) -> None:
-    res = api_client.get("/api/v1/settings/api-key")
+    res = api_client.get("/api/v1/settings/print")
     assert res.status_code == 200
     assert res.headers.get("x-content-type-options") == "nosniff"
     assert res.headers.get("x-frame-options") == "DENY"

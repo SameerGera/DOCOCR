@@ -69,19 +69,16 @@ def test_strict_prod_fail_closed_gate_blocks_all_endpoints(
         health_res = client.get("/api/v1/health")
         assert health_res.status_code == 503
         h = health_res.json()
-        assert h["status"] == "blocked"
-        assert h["ready"] is False
-        assert h["environment"] == "vercel"
-        assert h["db_mode"] == "unconfigured"
-        assert h["db_ready"] is False
-        assert h["fernet_source"] == "missing"
-        assert h["auth_mode"] == "accounts"
-        assert len(h["missing_requirements"]) == 3
+        assert h == {"status": "error"}
+        assert "missing_requirements" not in h
+        assert "fernet_source" not in h
+        assert "db_mode" not in h
+        assert "db_error" not in h
 
         blocked_calls = [
             client.post("/api/v1/auth/register", json={"username": "u1", "password": "Password123!"}),
             client.post("/api/v1/auth/login", json={"username": "u1", "password": "Password123!"}),
-            client.get("/api/v1/settings/api-key"),
+            client.get("/api/v1/settings/print"),
             client.get("/api/v1/prescriptions"),
             client.get("/api/v1/patients"),
         ]
@@ -89,7 +86,7 @@ def test_strict_prod_fail_closed_gate_blocks_all_endpoints(
             assert res.status_code == 503
             body = res.json()
             assert body["code"] == "HARD_REQUIREMENTS_UNMET"
-            assert len(body["missing_requirements"]) == 3
+            assert len(body["missing_requirements"]) == 4
 
 
 def test_strict_prod_ready_contract_and_turso_auth_round_trip(
@@ -100,8 +97,8 @@ def test_strict_prod_ready_contract_and_turso_auth_round_trip(
     monkeypatch.setenv("TURSO_DATABASE_URL", "libsql://contract-org.turso.io")
     monkeypatch.setenv("TURSO_AUTH_TOKEN", "contract-token")
     monkeypatch.setenv("FERNET_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
-    monkeypatch.delenv("AUTH_SECRET", raising=False)
-    monkeypatch.delenv("REGISTRATION_CODE", raising=False)
+    monkeypatch.setenv("AUTH_SECRET", "contract-auth-secret-value-32chars!!")
+    monkeypatch.setenv("REGISTRATION_CODE", "invite-contract")
     monkeypatch.delenv("APP_ACCESS_PIN", raising=False)
     monkeypatch.setattr(database, "_init_cache_key", None)
     reset_rate_limiter()
@@ -191,16 +188,19 @@ def test_strict_prod_ready_contract_and_turso_auth_round_trip(
         h_res = client.get("/api/v1/health")
         assert h_res.status_code == 200
         h = h_res.json()
-        assert h["status"] == "ok"
-        assert h["ready"] is True
-        assert h["db_mode"] == "turso"
-        assert h["db_ready"] is True
-        assert h["fernet_source"] == "env"
-        assert h["missing_requirements"] == []
+        assert h == {"status": "ok"}
+        assert "missing_requirements" not in h
+        assert "fernet_source" not in h
+        assert "db_mode" not in h
+        assert "db_error" not in h
 
         reg = client.post(
             "/api/v1/auth/register",
-            json={"username": "contract_user", "password": "ContractPassword123!"},
+            json={
+                "username": "contract_user",
+                "password": "ContractPassword123!",
+                "invite_code": "invite-contract",
+            },
         )
         assert reg.status_code == 201
         assert reg.json()["id"] == 1
@@ -274,7 +274,6 @@ def test_full_protected_route_auth_contract_matrix(
 
     protected_gets = [
         "/api/v1/auth/me",
-        "/api/v1/settings/api-key",
         "/api/v1/settings/print",
         "/api/v1/prescriptions",
         "/api/v1/patients",

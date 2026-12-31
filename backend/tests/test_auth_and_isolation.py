@@ -74,8 +74,7 @@ def test_unauthenticated_requests_return_401_auth_required(isolated_env) -> None
     with TestClient(app) as client:
         checks = [
             client.get("/api/v1/auth/me"),
-            client.get("/api/v1/settings/api-key"),
-            client.post("/api/v1/settings/models", json={"provider": "gemini"}),
+            client.get("/api/v1/settings/print"),
             client.get("/api/v1/prescriptions"),
             client.post("/api/v1/prescriptions", json=_rx_payload("9876543210", "Anon")),
             client.get("/api/v1/patients"),
@@ -143,11 +142,6 @@ def test_strict_two_user_data_and_settings_isolation(
     isolated_env,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake_list_models(provider: str, api_key: str, base_url: str | None = None):
-        return [{"id": "gemini-2.5-flash", "display_name": "Gemini 2.5 Flash"}]
-
-    monkeypatch.setattr("app.routers.settings.list_provider_models", fake_list_models)
-
     with TestClient(app) as alice, TestClient(app) as bob:
         assert (
             alice.post(
@@ -163,21 +157,6 @@ def test_strict_two_user_data_and_settings_isolation(
             ).status_code
             == 201
         )
-
-        # Save distinct provider keys
-        a_key = alice.post(
-            "/api/v1/settings/api-key",
-            json={"provider": "gemini", "api_key": "AQ.AliceSecretKey1111"},
-        )
-        assert a_key.status_code == 200
-        b_key = bob.post(
-            "/api/v1/settings/api-key",
-            json={"provider": "gemini", "api_key": "AQ.BobSecretKey2222"},
-        )
-        assert b_key.status_code == 200
-
-        assert alice.get("/api/v1/settings/api-key").json()["providers"][0]["masked_key"] == "AQ.A...1111"
-        assert bob.get("/api/v1/settings/api-key").json()["providers"][0]["masked_key"] == "AQ.B...2222"
 
         # Alice creates a prescription for phone 9876543210
         a_rx = alice.post(

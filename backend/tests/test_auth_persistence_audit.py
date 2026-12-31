@@ -260,25 +260,24 @@ def test_vercel_ephemeral_storage_warning_in_health(monkeypatch: pytest.MonkeyPa
         warn_http = client.get("/api/v1/health")
         assert warn_http.status_code == 503
         warn_res = warn_http.json()
-        assert warn_res["status"] == "blocked"
-        assert warn_res["ready"] is False
-        assert warn_res["db_mode"] == "unconfigured"
-        assert warn_res["fernet_source"] == "missing"
-        assert any("TURSO_DATABASE_URL" in msg for msg in warn_res["missing_requirements"])
-        assert any("TURSO_AUTH_TOKEN" in msg for msg in warn_res["missing_requirements"])
-        assert any("FERNET_KEY" in msg for msg in warn_res["missing_requirements"])
+        assert warn_res == {"status": "error"}
+        assert "missing_requirements" not in warn_res
+        assert "fernet_source" not in warn_res
+        assert "db_mode" not in warn_res
+        assert "db_error" not in warn_res
 
     monkeypatch.setenv("TURSO_DATABASE_URL", "libsql://demo-org.turso.io")
     monkeypatch.setenv("TURSO_AUTH_TOKEN", "valid-token")
     monkeypatch.setenv("FERNET_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+    monkeypatch.setenv("AUTH_SECRET", "persistence-auth-secret-32chars-min")
+    monkeypatch.setenv("REGISTRATION_CODE", "invite-persist")
 
     with TestClient(app) as client:
         ok_http = client.get("/api/v1/health")
         assert ok_http.status_code == 200
         ok_res = ok_http.json()
-        assert ok_res["status"] == "ok"
-        assert ok_res["ready"] is True
-        assert ok_res["db_mode"] == "turso"
-        assert ok_res["db_ready"] is True
-        assert ok_res["fernet_source"] == "env"
-        assert ok_res["missing_requirements"] == []
+        assert ok_res == {"status": "ok"}
+        assert "missing_requirements" not in ok_res
+        assert "fernet_source" not in ok_res
+        assert "db_mode" not in ok_res
+        assert "db_error" not in ok_res

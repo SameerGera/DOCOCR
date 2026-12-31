@@ -121,27 +121,27 @@ export default function CorrectionsModal({ open, onClose, onNotify }: Correction
   };
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 p-3 backdrop-blur-xs min-[680px]:p-6 print:hidden">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-forest-ink/70 p-3 backdrop-blur-xs min-[680px]:p-6 print:hidden">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="corrections-modal-title"
-        className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+        className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border-sage bg-crisp-white shadow-2xl dark:border-eucalyptus dark:bg-deep-evergreen"
       >
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border-sage px-4 py-3 dark:border-eucalyptus">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-600 text-white">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-dark-pine text-mint-mist">
               <BookMarked className="h-4 w-4" />
             </div>
             <div>
               <h2
                 id="corrections-modal-title"
-                className="text-sm font-bold text-slate-900 dark:text-slate-100"
+                className="font-serif text-[22px] leading-none text-forest-ink dark:text-mint-mist"
               >
                 OCR Spelling Memory
               </h2>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              <p className="text-[11px] text-eucalyptus dark:text-soft-sage">
                 Top 35 rules guide AI reading + auto-fix misreads on save
               </p>
             </div>
@@ -151,7 +151,7 @@ export default function CorrectionsModal({ open, onClose, onNotify }: Correction
             type="button"
             onClick={onClose}
             aria-label="Close spelling memory"
-            className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+            className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-eucalyptus hover:bg-canvas-bg dark:text-soft-sage dark:hover:bg-deep-evergreen"
           >
             <X className="h-4 w-4" />
           </button>
@@ -160,14 +160,14 @@ export default function CorrectionsModal({ open, onClose, onNotify }: Correction
         {/* Manual Add Form */}
         <form
           onSubmit={(e) => void handleAdd(e)}
-          className="shrink-0 space-y-2 border-b border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-800/40"
+          className="shrink-0 space-y-2 border-b border-border-sage bg-canvas-bg/70 p-4 dark:border-eucalyptus dark:bg-deep-evergreen/40"
         >
           <div className="grid grid-cols-1 gap-2 min-[480px]:grid-cols-12">
             <select
               aria-label="Correction category"
               value={fieldType}
               onChange={(e) => setFieldType(e.target.value as CorrectionFieldType)}
-              className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-base font-medium text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 min-[480px]:col-span-3 sm:min-h-[38px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              className="min-h-[44px] rounded-lg border border-soft-sage/60 bg-crisp-white px-2.5 py-1.5 text-base font-medium text-forest-ink focus:border-eucalyptus focus:outline-none focus:ring-2 focus:ring-eucalyptus min-[480px]:col-span-3 sm:min-h-[38px] sm:text-xs dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist"
             >
               <option value="medication">Medication</option>
               <option value="diagnosis">Diagnosis</option>
@@ -181,7 +181,7 @@ export default function CorrectionsModal({ open, onClose, onNotify }: Correction
               onChange={(e) => setWrongText(e.target.value)}
               placeholder="Misread (e.g. Pantoid)"
               aria-label="Misread text"
-              className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 min-[480px]:col-span-4 sm:min-h-[38px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              className="min-h-[44px] rounded-lg border border-soft-sage/60 bg-crisp-white px-3 py-1.5 text-base text-forest-ink placeholder:text-soft-sage focus:border-eucalyptus focus:outline-none focus:ring-2 focus:ring-eucalyptus min-[480px]:col-span-4 sm:min-h-[38px] sm:text-xs dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist"
             />
 
             <input
@@ -190,13 +190,13 @@ export default function CorrectionsModal({ open, onClose, onNotify }: Correction
               onChange={(e) => setCorrectedText(e.target.value)}
               placeholder="Correct (e.g. Pantocid)"
               aria-label="Correct spelling"
-              className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 min-[480px]:col-span-3 sm:min-h-[38px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              className="min-h-[44px] rounded-lg border border-soft-sage/60 bg-crisp-white px-3 py-1.5 text-base text-forest-ink placeholder:text-soft-sage focus:border-eucalyptus focus:outline-none focus:ring-2 focus:ring-eucalyptus min-[480px]:col-span-3 sm:min-h-[38px] sm:text-xs dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist"
             />
 
             <button
               type="submit"
               disabled={isAdding || wrongText.trim().length < 2 || correctedText.trim().length < 2}
-              className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg bg-[#1e823b] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#17692f] disabled:opacity-50 min-[480px]:col-span-2 sm:min-h-[38px]"
+              className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg bg-dark-pine px-3 py-1.5 text-xs font-bold text-mint-mist transition hover:bg-deep-evergreen disabled:opacity-50 min-[480px]:col-span-2 sm:min-h-[38px]"
             >
               {isAdding ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
               <span>Add</span>
@@ -205,16 +205,16 @@ export default function CorrectionsModal({ open, onClose, onNotify }: Correction
         </form>
 
         {/* Search + Clear All */}
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-sage px-4 py-2.5 dark:border-eucalyptus">
           <div className="relative min-w-[160px] flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-soft-sage" />
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter saved corrections..."
               aria-label="Filter saved corrections"
-              className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-slate-50 py-1.5 pl-8 pr-3 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 sm:min-h-[34px] sm:text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              className="min-h-[40px] w-full rounded-lg border border-soft-sage/60 bg-canvas-bg py-1.5 pl-8 pr-3 text-base text-forest-ink placeholder:text-soft-sage focus:border-eucalyptus focus:bg-crisp-white focus:outline-none focus:ring-2 focus:ring-eucalyptus sm:min-h-[34px] sm:text-xs dark:border-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist"
             />
           </div>
 
@@ -233,7 +233,7 @@ export default function CorrectionsModal({ open, onClose, onNotify }: Correction
                 <button
                   type="button"
                   onClick={() => setConfirmClearAll(false)}
-                  className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  className="min-h-[36px] rounded-lg border border-soft-sage/60 bg-crisp-white px-2.5 text-xs font-semibold text-eucalyptus dark:border-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage"
                 >
                   Cancel
                 </button>
@@ -242,7 +242,7 @@ export default function CorrectionsModal({ open, onClose, onNotify }: Correction
               <button
                 type="button"
                 onClick={() => setConfirmClearAll(true)}
-                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-red-600 hover:bg-red-50 dark:border-slate-700 dark:bg-slate-800 dark:text-red-400"
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-border-sage bg-crisp-white px-2.5 text-xs font-semibold text-red-600 hover:bg-red-50 dark:border-eucalyptus dark:bg-deep-evergreen dark:text-red-400"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Clear All
@@ -254,16 +254,16 @@ export default function CorrectionsModal({ open, onClose, onNotify }: Correction
         {/* List */}
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
           {isLoading ? (
-            <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-500">
+            <div className="flex items-center justify-center gap-2 py-12 text-xs text-eucalyptus">
               <Loader2 className="h-4 w-4 animate-spin" />
               Loading memory...
             </div>
           ) : items.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 py-10 text-center text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
+            <div className="rounded-xl border border-dashed border-soft-sage/60 py-10 text-center text-xs text-eucalyptus dark:border-eucalyptus dark:text-soft-sage">
               No saved spelling corrections yet. Edit a scanned prescription and save to learn automatically.
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+            <div className="divide-y divide-border-sage rounded-xl border border-border-sage dark:divide-eucalyptus dark:border-eucalyptus">
               {items.map((row) => (
                 <div
                   key={row.id}
@@ -271,17 +271,17 @@ export default function CorrectionsModal({ open, onClose, onNotify }: Correction
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      <span className="rounded bg-canvas-bg px-1.5 py-0.5 text-[10px] font-bold uppercase text-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage">
                         {FIELD_LABELS[row.field_type]}
                       </span>
-                      <span className="font-mono text-slate-500 line-through dark:text-slate-400">
+                      <span className="font-mono text-eucalyptus line-through dark:text-soft-sage">
                         {row.wrong_text}
                       </span>
-                      <span className="text-slate-400">→</span>
-                      <span className="font-bold text-slate-900 dark:text-slate-100">
+                      <span className="text-soft-sage">→</span>
+                      <span className="font-bold text-forest-ink dark:text-mint-mist">
                         {row.corrected_text}
                       </span>
-                      <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-700 dark:bg-violet-950/60 dark:text-violet-300">
+                      <span className="rounded-full bg-mint-mist px-2 py-0.5 text-[10px] font-bold text-eucalyptus dark:bg-deep-evergreen dark:text-mint-mist">
                         seen {row.times_seen}x
                       </span>
                     </div>
@@ -292,7 +292,7 @@ export default function CorrectionsModal({ open, onClose, onNotify }: Correction
                     disabled={deletingId === row.id}
                     onClick={() => void handleDelete(row.id)}
                     aria-label={`Delete rule ${row.wrong_text}`}
-                    className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-red-300 hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:border-red-800 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                    className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-border-sage bg-crisp-white text-eucalyptus hover:border-red-300 hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:border-eucalyptus dark:bg-deep-evergreen dark:text-soft-sage dark:hover:border-red-800 dark:hover:bg-red-950/40 dark:hover:text-red-400"
                   >
                     {deletingId === row.id ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />

@@ -82,6 +82,7 @@ def api_client(tmp_path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DB_PATH", str(tmp_path / "test_prescriptions.db"))
     monkeypatch.setenv("FERNET_KEY", "")
     monkeypatch.setenv("FERNET_KEY_FILE", str(tmp_path / ".fernet.key"))
+    monkeypatch.setenv("LLM_API_KEY", "server-side-test-llm-key")
     monkeypatch.delenv("TURSO_DATABASE_URL", raising=False)
     monkeypatch.delenv("TURSO_AUTH_TOKEN", raising=False)
     monkeypatch.delenv("REGISTRATION_CODE", raising=False)
@@ -95,27 +96,21 @@ def api_client(tmp_path, monkeypatch: pytest.MonkeyPatch):
         yield client
 
 
-def test_settings_save_and_get_returns_masked_key(api_client: TestClient) -> None:
-    raw_key = "AIzaSyApiTestSecretKey9876543210"
-
-    save_res = api_client.post(
-        "/api/v1/settings/api-key",
-        json={"provider": "gemini", "api_key": raw_key, "set_active": True},
-    )
-    assert save_res.status_code == 200
-    assert raw_key not in save_res.text
-    assert save_res.json()["masked_key"] == "AIza...3210"
-
+def test_byok_api_key_endpoints_are_removed(api_client: TestClient) -> None:
     get_res = api_client.get("/api/v1/settings/api-key")
-    assert get_res.status_code == 200
-    assert raw_key not in get_res.text
-    body = get_res.json()
-    assert body["active_provider"] == "gemini"
-    assert len(body["providers"]) == 1
-    assert body["providers"][0]["masked_key"] == "AIza...3210"
+    assert get_res.status_code == 404
+    post_res = api_client.post(
+        "/api/v1/settings/api-key",
+        json={"provider": "gemini", "api_key": "AIzaSyApiTestSecretKey9876543210"},
+    )
+    assert post_res.status_code == 404
+    test_res = api_client.post("/api/v1/settings/test-key", json={"provider": "gemini"})
+    assert test_res.status_code == 404
+    print_res = api_client.get("/api/v1/settings/print")
+    assert print_res.status_code == 200
 
 
-def test_extract_with_header_override_succeeds(
+def test_extract_uses_server_side_config_and_ignores_client_headers(
     api_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -144,9 +139,26 @@ def test_extract_with_header_override_succeeds(
     )
     assert res.status_code == 200
     assert header_key not in res.text
-    assert captured["provider"] == "openai"
-    assert captured["api_key"] == header_key
+    assert "server-side-test-llm-key" not in res.text
+    assert captured["provider"] == "deepseek"
+    assert captured["api_key"] == "server-side-test-llm-key"
+    assert captured["model"] == "deepseek-flash"
+    assert captured["base_url"] == "https://api.deepseek.com/v1"
     assert res.json()["patient"]["name"] == "Rajesh Kumar"
+
+
+def test_extract_returns_503_when_server_llm_key_missing(
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    res = api_client.post(
+        "/api/v1/prescriptions/extract",
+        files={"file": ("rx.jpg", _sample_jpeg_bytes(), "image/jpeg")},
+    )
+    assert res.status_code == 503
+    assert res.json()["detail"] == "AI service not configured on server"
 
 
 def test_prescriptions_full_crud_lifecycle(api_client: TestClient) -> None:
@@ -203,85 +215,9 @@ def test_extract_maps_llm_provider_errors(
 
     res = api_client.post(
         "/api/v1/prescriptions/extract",
-        headers={"X-LLM-API-Key": "sk-test-error-map-key", "X-LLM-Provider": "openai"},
         files={"file": ("rx.jpg", _sample_jpeg_bytes(), "image/jpeg")},
     )
     assert res.status_code == status_code
     body_detail = res.json()["detail"]
     assert body_detail.startswith(detail)
     assert "[ref:" in body_detail and body_detail.endswith("]")
-
-
-def test_list_models_endpoint_uses_saved_key_and_400_when_missing(
-    api_client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # No saved key for Gemini -> 400
-    missing_res = api_client.post("/api/v1/settings/models", json={"provider": "gemini"})
-    assert missing_res.status_code == 400
-    assert missing_res.json()["detail"] == "Save or paste an API key first to load models"
-
-    captured: dict[str, Any] = {}
-
-    async def fake_list_models(provider: str, api_key: str, base_url: str | None = None):
-        captured["provider"] = provider
-        captured["api_key"] = api_key
-        captured["base_url"] = base_url
-        return [
-            {"id": "gemini-live-flash", "display_name": "Gemini Live Flash"},
-            {"id": "gemini-live-pro", "display_name": "Gemini Live Pro"},
-        ]
-
-    monkeypatch.setattr("app.routers.settings.list_provider_models", fake_list_models)
-
-    raw_key = "AIzaSyLiveDiscoverySecretKey1111"
-    save_res = api_client.post(
-        "/api/v1/settings/api-key",
-        json={"provider": "gemini", "api_key": raw_key, "set_active": True},
-    )
-    assert save_res.status_code == 200
-    assert save_res.json()["model_name"] == "gemini-live-flash"
-
-    list_res = api_client.post("/api/v1/settings/models", json={"provider": "gemini"})
-    assert list_res.status_code == 200
-    body = list_res.json()
-    assert raw_key not in list_res.text
-    assert captured["api_key"] == raw_key
-    assert body["recommended_model"] == "gemini-live-flash"
-    assert body["models"] == [
-        {"id": "gemini-live-flash", "display_name": "Gemini Live Flash"},
-        {"id": "gemini-live-pro", "display_name": "Gemini Live Pro"},
-    ]
-
-
-def test_patch_model_persists_selected_model(
-    api_client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # 404 when no key is saved yet
-    missing_patch = api_client.patch(
-        "/api/v1/settings/model",
-        json={"provider": "gemini", "model_name": "gemini-live-pro"},
-    )
-    assert missing_patch.status_code == 404
-
-    async def fake_list_models(provider: str, api_key: str, base_url: str | None = None):
-        return [{"id": "gemini-live-flash", "display_name": "Gemini Live Flash"}]
-
-    monkeypatch.setattr("app.routers.settings.list_provider_models", fake_list_models)
-
-    api_client.post(
-        "/api/v1/settings/api-key",
-        json={"provider": "gemini", "api_key": "AIzaSyPatchModelTestKey2222", "set_active": True},
-    )
-
-    patch_res = api_client.patch(
-        "/api/v1/settings/model",
-        json={"provider": "gemini", "model_name": "gemini-live-pro"},
-    )
-    assert patch_res.status_code == 200
-    assert patch_res.json()["model_name"] == "gemini-live-pro"
-
-    get_res = api_client.get("/api/v1/settings/api-key")
-    assert get_res.status_code == 200
-    assert get_res.json()["providers"][0]["model_name"] == "gemini-live-pro"
