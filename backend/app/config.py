@@ -144,24 +144,26 @@ def get_missing_hard_requirements() -> list[str]:
     return missing
 
 
-DEFAULT_LLM_PROVIDER = "deepseek"
-DEFAULT_LLM_MODEL = "deepseek-flash"
-DEFAULT_LLM_BASE_URL = "https://api.deepseek.com/v1"
+DEFAULT_LLM_PROVIDER = "openrouter"
+DEFAULT_LLM_MODEL = "nvidia/nemotron-3.5-super-vl:free"
+DEFAULT_LLM_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_FALLBACK_LLM_MODEL = "google/gemma-4-26b-a4b-it:free"
+DEFAULT_APP_URL = "https://dococr.vercel.app"
 
 
 def get_llm_provider() -> str:
-    """Return the server-side Vision LLM provider (default: deepseek)."""
+    """Return the server-side Vision LLM provider (default: openrouter)."""
     return _clean_env_value(os.getenv("LLM_PROVIDER", "")) or DEFAULT_LLM_PROVIDER
 
 
 def get_llm_model() -> str:
-    """Return the server-side Vision LLM model (default: deepseek-flash)."""
+    """Return the server-side Vision LLM model (default: nvidia/nemotron-3.5-super-vl:free)."""
     return _clean_env_value(os.getenv("LLM_MODEL", "")) or DEFAULT_LLM_MODEL
 
 
 def get_llm_api_key() -> str:
-    """Return the server-side LLM API key, accepting DEEPSEEK_API_KEY as an alias."""
-    return _find_env_var("LLM_API_KEY", ("DEEPSEEK_API_KEY",))
+    """Return the server-side LLM API key, accepting OPENROUTER_API_KEY as an alias."""
+    return _find_env_var("LLM_API_KEY", ("OPENROUTER_API_KEY",))
 
 
 def get_llm_base_url() -> str:
@@ -170,23 +172,28 @@ def get_llm_base_url() -> str:
 
 
 def get_fallback_llm_provider() -> str:
-    """Return optional fallback provider; empty when unset."""
-    return _clean_env_value(os.getenv("FALLBACK_LLM_PROVIDER", ""))
+    """Return fallback provider, defaulting to the primary LLM_PROVIDER when unset."""
+    return _clean_env_value(os.getenv("FALLBACK_LLM_PROVIDER", "")) or get_llm_provider()
 
 
 def get_fallback_llm_model() -> str:
-    """Return optional fallback model; empty when unset."""
-    return _clean_env_value(os.getenv("FALLBACK_LLM_MODEL", ""))
+    """Return fallback model (default: google/gemma-4-26b-a4b-it:free)."""
+    return _clean_env_value(os.getenv("FALLBACK_LLM_MODEL", "")) or DEFAULT_FALLBACK_LLM_MODEL
 
 
 def get_fallback_llm_api_key() -> str:
-    """Return optional fallback LLM API key; empty when unset."""
-    return _clean_env_value(os.getenv("FALLBACK_LLM_API_KEY", ""))
+    """Return fallback LLM API key, defaulting to the primary LLM_API_KEY when unset."""
+    return _clean_env_value(os.getenv("FALLBACK_LLM_API_KEY", "")) or get_llm_api_key()
 
 
 def get_fallback_llm_base_url() -> str:
-    """Return optional fallback LLM base URL; empty when unset."""
-    return _clean_env_value(os.getenv("FALLBACK_LLM_BASE_URL", ""))
+    """Return fallback LLM base URL, defaulting to the primary LLM_BASE_URL when unset."""
+    return _clean_env_value(os.getenv("FALLBACK_LLM_BASE_URL", "")) or get_llm_base_url()
+
+
+def get_app_url() -> str:
+    """Return the public app URL used for OpenRouter HTTP-Referer."""
+    return _clean_env_value(os.getenv("APP_URL", "")) or DEFAULT_APP_URL
 
 
 def get_allowed_origins() -> list[str]:

@@ -71,7 +71,6 @@ def test_ssrf_guard_rejects_unsafe_urls_and_accepts_public_https(
         validate_base_url(bad_url)
 
     assert validate_base_url("https://openrouter.ai/api/v1") == "https://openrouter.ai/api/v1"
-    assert validate_base_url("https://api.deepseek.com/v1") == "https://api.deepseek.com/v1"
 
 
 def test_registration_code_enforces_invite_only_signup(

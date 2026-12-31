@@ -83,6 +83,10 @@ def api_client(tmp_path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("FERNET_KEY", "")
     monkeypatch.setenv("FERNET_KEY_FILE", str(tmp_path / ".fernet.key"))
     monkeypatch.setenv("LLM_API_KEY", "server-side-test-llm-key")
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("TURSO_DATABASE_URL", raising=False)
     monkeypatch.delenv("TURSO_AUTH_TOKEN", raising=False)
     monkeypatch.delenv("REGISTRATION_CODE", raising=False)
@@ -140,10 +144,10 @@ def test_extract_uses_server_side_config_and_ignores_client_headers(
     assert res.status_code == 200
     assert header_key not in res.text
     assert "server-side-test-llm-key" not in res.text
-    assert captured["provider"] == "deepseek"
+    assert captured["provider"] == "openrouter"
     assert captured["api_key"] == "server-side-test-llm-key"
-    assert captured["model"] == "deepseek-flash"
-    assert captured["base_url"] == "https://api.deepseek.com/v1"
+    assert captured["model"] == "nvidia/nemotron-3.5-super-vl:free"
+    assert captured["base_url"] == "https://openrouter.ai/api/v1"
     assert res.json()["patient"]["name"] == "Rajesh Kumar"
 
 
@@ -152,7 +156,7 @@ def test_extract_returns_503_when_server_llm_key_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("LLM_API_KEY", raising=False)
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     res = api_client.post(
         "/api/v1/prescriptions/extract",
         files={"file": ("rx.jpg", _sample_jpeg_bytes(), "image/jpeg")},

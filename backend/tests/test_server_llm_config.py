@@ -1,4 +1,4 @@
-"""Server-side LLM env config, DeepSeek vision routing, and fallback retry tests."""
+"""Server-side LLM env config, OpenRouter vision routing, and fallback retry tests."""
 
 from __future__ import annotations
 
@@ -10,6 +10,9 @@ import pytest
 
 from app.config import (
     get_fallback_llm_api_key,
+    get_fallback_llm_base_url,
+    get_fallback_llm_model,
+    get_fallback_llm_provider,
     get_llm_api_key,
     get_llm_base_url,
     get_llm_model,
@@ -42,31 +45,45 @@ def _rx_json() -> str:
     )
 
 
-def test_server_llm_defaults_and_deepseek_alias(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_server_llm_defaults_and_openrouter_alias(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LLM_PROVIDER", raising=False)
     monkeypatch.delenv("LLM_MODEL", raising=False)
     monkeypatch.delenv("LLM_API_KEY", raising=False)
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("FALLBACK_LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("FALLBACK_LLM_MODEL", raising=False)
     monkeypatch.delenv("FALLBACK_LLM_API_KEY", raising=False)
+    monkeypatch.delenv("FALLBACK_LLM_BASE_URL", raising=False)
 
-    assert get_llm_provider() == "deepseek"
-    assert get_llm_model() == "deepseek-flash"
-    assert get_llm_base_url() == "https://api.deepseek.com/v1"
+    assert get_llm_provider() == "openrouter"
+    assert get_llm_model() == "nvidia/nemotron-3.5-super-vl:free"
+    assert get_llm_base_url() == "https://openrouter.ai/api/v1"
     assert get_llm_api_key() == ""
+    assert get_fallback_llm_model() == "google/gemma-4-26b-a4b-it:free"
+    assert get_fallback_llm_provider() == "openrouter"
     assert get_fallback_llm_api_key() == ""
+    assert get_fallback_llm_base_url() == "https://openrouter.ai/api/v1"
     assert get_fallback_llm_config() is None
 
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "deepseek-alias-key-123456")
-    assert get_llm_api_key() == "deepseek-alias-key-123456"
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-alias-key-123456")
+    assert get_llm_api_key() == "openrouter-alias-key-123456"
     primary = get_primary_llm_config()
-    assert primary["provider"] == "deepseek"
-    assert primary["model"] == "deepseek-flash"
-    assert primary["api_key"] == "deepseek-alias-key-123456"
-    assert primary["base_url"] == "https://api.deepseek.com/v1"
+    assert primary["provider"] == "openrouter"
+    assert primary["model"] == "nvidia/nemotron-3.5-super-vl:free"
+    assert primary["api_key"] == "openrouter-alias-key-123456"
+    assert primary["base_url"] == "https://openrouter.ai/api/v1"
+
+    fallback = get_fallback_llm_config()
+    assert fallback is not None
+    assert fallback["provider"] == "openrouter"
+    assert fallback["api_key"] == "openrouter-alias-key-123456"
+    assert fallback["model"] == "google/gemma-4-26b-a4b-it:free"
+    assert fallback["base_url"] == "https://openrouter.ai/api/v1"
 
     monkeypatch.setenv("LLM_API_KEY", "primary-llm-key-abcdef")
     assert get_llm_api_key() == "primary-llm-key-abcdef"
+    assert get_fallback_llm_api_key() == "primary-llm-key-abcdef"
 
 
 def test_strict_prod_does_not_require_fernet_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -84,7 +101,7 @@ def test_strict_prod_does_not_require_fernet_key(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.asyncio
-async def test_deepseek_flash_openai_compatible_vision_call(
+async def test_openrouter_openai_compatible_vision_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: dict[str, Any] = {}
@@ -93,6 +110,8 @@ async def test_deepseek_flash_openai_compatible_vision_call(
     def handler(request: httpx.Request) -> httpx.Response:
         captured["url"] = str(request.url)
         captured["authorization"] = request.headers.get("authorization")
+        captured["http_referer"] = request.headers.get("http-referer")
+        captured["x_title"] = request.headers.get("x-title")
         captured["body"] = json.loads(request.content.decode("utf-8"))
         return httpx.Response(
             200,
@@ -104,14 +123,15 @@ async def test_deepseek_flash_openai_compatible_vision_call(
         return real_async_client(*args, **kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", factory)
+    monkeypatch.delenv("APP_URL", raising=False)
 
     result = await extract_prescription(
         image_b64="ZmFrZS1pbWFnZQ==",
         mime_type="image/jpeg",
-        provider="deepseek",
-        api_key="deepseek-test-key-123456",
-        model="deepseek-flash",
-        base_url="https://api.deepseek.com/v1",
+        provider="openrouter",
+        api_key="openrouter-test-key-123456",
+        model="nvidia/nemotron-3.5-super-vl:free",
+        base_url="https://openrouter.ai/api/v1",
         corrections=[
             {
                 "field_type": "medication",
@@ -122,10 +142,12 @@ async def test_deepseek_flash_openai_compatible_vision_call(
     )
     assert isinstance(result, PrescriptionExtractionResponse)
     assert result.medications[0].name == "Dolo 650"
-    assert captured["url"] == "https://api.deepseek.com/v1/chat/completions"
-    assert captured["authorization"] == "Bearer deepseek-test-key-123456"
+    assert captured["url"] == "https://openrouter.ai/api/v1/chat/completions"
+    assert captured["authorization"] == "Bearer openrouter-test-key-123456"
+    assert captured["http_referer"] == "https://dococr.vercel.app"
+    assert captured["x_title"] == "SukhSaans"
     body = captured["body"]
-    assert body["model"] == "deepseek-flash"
+    assert body["model"] == "nvidia/nemotron-3.5-super-vl:free"
     messages = body["messages"]
     assert messages[0]["role"] == "system"
     assert "<spelling_memory_data>" in messages[0]["content"]
@@ -139,14 +161,14 @@ async def test_deepseek_flash_openai_compatible_vision_call(
 async def test_fallback_retries_once_on_transient_primary_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("LLM_PROVIDER", "deepseek")
-    monkeypatch.setenv("LLM_MODEL", "deepseek-flash")
+    monkeypatch.setenv("LLM_PROVIDER", "openrouter")
+    monkeypatch.setenv("LLM_MODEL", "nvidia/nemotron-3.5-super-vl:free")
     monkeypatch.setenv("LLM_API_KEY", "primary-llm-key-abcdef")
-    monkeypatch.setenv("LLM_BASE_URL", "https://api.deepseek.com/v1")
-    monkeypatch.setenv("FALLBACK_LLM_PROVIDER", "openai")
-    monkeypatch.setenv("FALLBACK_LLM_MODEL", "gpt-4o")
-    monkeypatch.setenv("FALLBACK_LLM_API_KEY", "fallback-llm-key-abcdef")
-    monkeypatch.setenv("FALLBACK_LLM_BASE_URL", "https://api.openai.com/v1")
+    monkeypatch.setenv("LLM_BASE_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.delenv("FALLBACK_LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("FALLBACK_LLM_MODEL", raising=False)
+    monkeypatch.delenv("FALLBACK_LLM_API_KEY", raising=False)
+    monkeypatch.delenv("FALLBACK_LLM_BASE_URL", raising=False)
 
     calls: list[dict[str, Any]] = []
 
@@ -159,8 +181,8 @@ async def test_fallback_retries_once_on_transient_primary_failure(
                 "base_url": kwargs["base_url"],
             }
         )
-        if kwargs["provider"] == "deepseek":
-            raise LLMProviderError(503, "Provider is temporarily overloaded")
+        if kwargs["model"] == "nvidia/nemotron-3.5-super-vl:free":
+            raise LLMProviderError(404, "Model unavailable")
         return (
             PrescriptionExtractionResponse.model_validate({"medications": [{"name": "Dolo 650"}]}),
             False,
@@ -178,10 +200,15 @@ async def test_fallback_retries_once_on_transient_primary_failure(
     )
     assert repair_retried is False
     assert result.medications[0].name == "Dolo 650"
-    assert [call["provider"] for call in calls] == ["deepseek", "openai"]
+    assert [call["model"] for call in calls] == [
+        "nvidia/nemotron-3.5-super-vl:free",
+        "google/gemma-4-26b-a4b-it:free",
+    ]
+    assert calls[0]["provider"] == "openrouter"
+    assert calls[1]["provider"] == "openrouter"
     assert calls[0]["api_key"] == "primary-llm-key-abcdef"
-    assert calls[1]["api_key"] == "fallback-llm-key-abcdef"
-    assert calls[1]["model"] == "gpt-4o"
+    assert calls[1]["api_key"] == "primary-llm-key-abcdef"
+    assert calls[1]["base_url"] == "https://openrouter.ai/api/v1"
 
 
 @pytest.mark.asyncio
@@ -189,13 +216,14 @@ async def test_fallback_is_not_used_for_non_transient_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("LLM_API_KEY", "primary-llm-key-abcdef")
-    monkeypatch.setenv("FALLBACK_LLM_API_KEY", "fallback-llm-key-abcdef")
-    monkeypatch.setenv("FALLBACK_LLM_PROVIDER", "openai")
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("FALLBACK_LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("FALLBACK_LLM_API_KEY", raising=False)
 
     calls: list[str] = []
 
     async def fake_extract_with_meta(**kwargs: Any):
-        calls.append(kwargs["provider"])
+        calls.append(str(kwargs["model"]))
         raise LLMProviderError(401, "Invalid or unauthorized API key for provider")
 
     monkeypatch.setattr(
@@ -209,4 +237,4 @@ async def test_fallback_is_not_used_for_non_transient_errors(
             mime_type="image/jpeg",
         )
     assert exc_info.value.status_code == 401
-    assert calls == ["deepseek"]
+    assert calls == ["nvidia/nemotron-3.5-super-vl:free"]
