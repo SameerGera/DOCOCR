@@ -147,8 +147,16 @@ def get_missing_hard_requirements() -> list[str]:
 DEFAULT_LLM_PROVIDER = "openrouter"
 DEFAULT_LLM_MODEL = "nvidia/nemotron-3.5-super-vl:free"
 DEFAULT_LLM_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_FALLBACK_LLM_MODEL = "google/gemma-4-26b-a4b-it:free"
 DEFAULT_APP_URL = "https://dococr.vercel.app"
+_OPENROUTER_DEFAULT_BASE_URLS = frozenset(
+    {
+        "https://openrouter.ai/api/v1",
+        "https://openrouter.ai/api/v1/",
+    }
+)
 
 
 def get_llm_provider() -> str:
@@ -157,18 +165,35 @@ def get_llm_provider() -> str:
 
 
 def get_llm_model() -> str:
-    """Return the server-side Vision LLM model (default: nvidia/nemotron-3.5-super-vl:free)."""
-    return _clean_env_value(os.getenv("LLM_MODEL", "")) or DEFAULT_LLM_MODEL
+    """Return the server-side Vision LLM model for the active provider."""
+    explicit = _clean_env_value(os.getenv("LLM_MODEL", ""))
+    if explicit:
+        return explicit
+    if get_llm_provider().strip().lower() == "gemini":
+        return DEFAULT_GEMINI_MODEL
+    return DEFAULT_LLM_MODEL
 
 
 def get_llm_api_key() -> str:
-    """Return the server-side LLM API key, accepting OPENROUTER_API_KEY as an alias."""
-    return _find_env_var("LLM_API_KEY", ("OPENROUTER_API_KEY",))
+    """Return the server-side LLM API key, accepting provider-specific aliases."""
+    primary = _clean_env_value(os.getenv("LLM_API_KEY", ""))
+    if primary:
+        return primary
+    if get_llm_provider().strip().lower() == "gemini":
+        return _find_env_var("GEMINI_API_KEY", ())
+    return _find_env_var("OPENROUTER_API_KEY", ())
 
 
 def get_llm_base_url() -> str:
-    """Return the OpenAI-compatible Vision LLM base URL."""
-    return _clean_env_value(os.getenv("LLM_BASE_URL", "")) or DEFAULT_LLM_BASE_URL
+    """Return the Vision LLM base URL for the active provider."""
+    configured = _clean_env_value(os.getenv("LLM_BASE_URL", ""))
+    if get_llm_provider().strip().lower() == "gemini":
+        if not configured or configured.rstrip("/") in {
+            url.rstrip("/") for url in _OPENROUTER_DEFAULT_BASE_URLS
+        }:
+            return DEFAULT_GEMINI_BASE_URL
+        return configured
+    return configured or DEFAULT_LLM_BASE_URL
 
 
 def get_fallback_llm_provider() -> str:
@@ -188,7 +213,18 @@ def get_fallback_llm_api_key() -> str:
 
 def get_fallback_llm_base_url() -> str:
     """Return fallback LLM base URL, defaulting to the primary LLM_BASE_URL when unset."""
-    return _clean_env_value(os.getenv("FALLBACK_LLM_BASE_URL", "")) or get_llm_base_url()
+    configured = _clean_env_value(os.getenv("FALLBACK_LLM_BASE_URL", ""))
+    if configured:
+        fallback_provider = get_fallback_llm_provider().strip().lower()
+        if fallback_provider == "gemini" and configured.rstrip("/") in {
+            url.rstrip("/") for url in _OPENROUTER_DEFAULT_BASE_URLS
+        }:
+            return DEFAULT_GEMINI_BASE_URL
+        return configured
+    fallback_provider = get_fallback_llm_provider().strip().lower()
+    if fallback_provider == "gemini":
+        return DEFAULT_GEMINI_BASE_URL
+    return get_llm_base_url()
 
 
 def get_app_url() -> str:

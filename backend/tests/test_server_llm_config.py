@@ -50,6 +50,7 @@ def test_server_llm_defaults_and_openrouter_alias(monkeypatch: pytest.MonkeyPatc
     monkeypatch.delenv("LLM_MODEL", raising=False)
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("LLM_BASE_URL", raising=False)
     monkeypatch.delenv("FALLBACK_LLM_PROVIDER", raising=False)
     monkeypatch.delenv("FALLBACK_LLM_MODEL", raising=False)
@@ -238,3 +239,140 @@ async def test_fallback_is_not_used_for_non_transient_errors(
         )
     assert exc_info.value.status_code == 401
     assert calls == ["nvidia/nemotron-3.5-super-vl:free"]
+
+
+def test_gemini_provider_config_ignores_openrouter_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("LLM_BASE_URL", "https://openrouter.ai/api/v1")
+
+    assert get_llm_provider() == "gemini"
+    assert get_llm_model() == "gemini-2.5-flash"
+    assert get_llm_base_url() == "https://generativelanguage.googleapis.com/v1beta"
+    assert get_llm_api_key() == ""
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AQ.GeminiAliasKey123456")
+    assert get_llm_api_key() == "AQ.GeminiAliasKey123456"
+    primary = get_primary_llm_config()
+    assert primary["provider"] == "gemini"
+    assert primary["model"] == "gemini-2.5-flash"
+    assert primary["api_key"] == "AQ.GeminiAliasKey123456"
+    assert primary["base_url"] == "https://generativelanguage.googleapis.com/v1beta"
+
+    monkeypatch.setenv("LLM_API_KEY", "AQ.PrimaryGeminiKey123")
+    assert get_llm_api_key() == "AQ.PrimaryGeminiKey123"
+
+
+@pytest.mark.asyncio
+async def test_gemini_native_generate_content_uses_goog_api_key_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+    real_async_client = httpx.AsyncClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["goog_key"] = request.headers.get("x-goog-api-key")
+        captured["authorization"] = request.headers.get("authorization")
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": _rx_json()}]}}]},
+        )
+
+    def factory(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
+
+    result = await extract_prescription(
+        image_b64="ZmFrZS1pbWFnZQ==",
+        mime_type="image/jpeg",
+        provider="gemini",
+        api_key="AQ.NativeGeminiKey123456",
+        model="gemini-2.5-flash",
+        base_url="https://openrouter.ai/api/v1",
+        corrections=[
+            {
+                "field_type": "medication",
+                "wrong_text": "Pantocidx",
+                "corrected_text": "Pantocid",
+            }
+        ],
+    )
+    assert isinstance(result, PrescriptionExtractionResponse)
+    assert result.medications[0].name == "Dolo 650"
+    assert captured["url"] == (
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    )
+    assert "key=" not in captured["url"]
+    assert captured["goog_key"] == "AQ.NativeGeminiKey123456"
+    assert captured["authorization"] is None
+    body = captured["body"]
+    assert body["systemInstruction"] == {
+        "parts": [{"text": body["systemInstruction"]["parts"][0]["text"]}]
+    }
+    assert "<spelling_memory_data>" in body["systemInstruction"]["parts"][0]["text"]
+    parts = body["contents"][0]["parts"]
+    assert parts[1]["inlineData"] == {"mimeType": "image/jpeg", "data": "ZmFrZS1pbWFnZQ=="}
+    assert body["generationConfig"] == {
+        "temperature": 0.1,
+        "responseMimeType": "application/json",
+    }
+
+
+@pytest.mark.asyncio
+async def test_gemini_falls_back_to_fallback_model_on_transient_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("LLM_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("LLM_API_KEY", "AQ.PrimaryGeminiKey123")
+    monkeypatch.setenv("LLM_BASE_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("FALLBACK_LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("FALLBACK_LLM_MODEL", "gemini-2.5-pro")
+    monkeypatch.delenv("FALLBACK_LLM_API_KEY", raising=False)
+    monkeypatch.delenv("FALLBACK_LLM_BASE_URL", raising=False)
+
+    calls: list[dict[str, Any]] = []
+
+    async def fake_extract_with_meta(**kwargs: Any):
+        calls.append(
+            {
+                "provider": kwargs["provider"],
+                "api_key": kwargs["api_key"],
+                "model": kwargs["model"],
+                "base_url": kwargs["base_url"],
+            }
+        )
+        if kwargs["model"] == "gemini-2.5-flash":
+            raise LLMProviderError(429, "Rate limit reached")
+        return (
+            PrescriptionExtractionResponse.model_validate({"medications": [{"name": "Dolo 650"}]}),
+            False,
+        )
+
+    monkeypatch.setattr(
+        "app.services.llm_router.extract_prescription_with_meta",
+        fake_extract_with_meta,
+    )
+
+    result, repair_retried = await extract_with_configured_llm(
+        image_b64="ZmFrZS1pbWFnZQ==",
+        mime_type="image/jpeg",
+        read_mode="deep",
+    )
+    assert repair_retried is False
+    assert result.medications[0].name == "Dolo 650"
+    assert [call["model"] for call in calls] == ["gemini-2.5-flash", "gemini-2.5-pro"]
+    assert calls[0]["provider"] == "gemini"
+    assert calls[1]["provider"] == "gemini"
+    assert calls[0]["api_key"] == "AQ.PrimaryGeminiKey123"
+    assert calls[1]["api_key"] == "AQ.PrimaryGeminiKey123"
+    assert calls[1]["base_url"] == "https://generativelanguage.googleapis.com/v1beta"

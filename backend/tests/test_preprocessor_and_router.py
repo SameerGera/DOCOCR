@@ -163,9 +163,12 @@ async def test_markdown_fenced_json_validates_cleanly(monkeypatch: pytest.Monkey
     assert result.medications[0].name == "Glycomet"
     assert result.medications[1].needs_review is True
     assert "key=" not in captured["url"]
+    assert captured["url"].endswith("/models/gemini-2.5-flash:generateContent")
     assert captured["headers"].get("x-goog-api-key") == secret_key
+    assert "authorization" not in {k.lower() for k in captured["headers"]}
     gen_config = captured["body"].get("generationConfig", {})
-    assert "temperature" not in gen_config
+    assert gen_config["temperature"] == 0.1
+    assert gen_config["responseMimeType"] == "application/json"
     assert "thinking_budget" not in gen_config
 
 
@@ -492,9 +495,8 @@ async def test_gemini_fast_mode_thinking_config_and_no_raw_transcription_prompt(
     )
 
     cfg_25_fast = captured_bodies[0]["generationConfig"]
-    assert cfg_25_fast["thinkingConfig"] == {"thinkingBudget": 0}
-    assert cfg_25_fast["maxOutputTokens"] == 4096
-    assert cfg_25_fast["responseMimeType"] == "application/json"
+    assert cfg_25_fast == {"temperature": 0.1, "responseMimeType": "application/json"}
+    assert "thinkingConfig" not in cfg_25_fast
     assert "responseJsonSchema" not in cfg_25_fast
     sys_fast = captured_bodies[0]["systemInstruction"]["parts"][0]["text"]
     assert "OMIT `raw_transcription`" in sys_fast
@@ -504,39 +506,43 @@ async def test_gemini_fast_mode_thinking_config_and_no_raw_transcription_prompt(
     assert "follow_up" in sys_fast
 
     cfg_25_deep = captured_bodies[1]["generationConfig"]
-    assert cfg_25_deep["thinkingConfig"] == {"thinkingBudget": 1024}
-    assert cfg_25_deep["maxOutputTokens"] == 8192
+    assert cfg_25_deep == {"temperature": 0.1, "responseMimeType": "application/json"}
     assert "responseJsonSchema" not in cfg_25_deep
 
     cfg_38_fast = captured_bodies[2]["generationConfig"]
-    assert cfg_38_fast["thinkingConfig"] == {"thinkingLevel": "minimal"}
-    assert cfg_38_fast["maxOutputTokens"] == 4096
+    assert cfg_38_fast == {"temperature": 0.1, "responseMimeType": "application/json"}
     assert "responseJsonSchema" not in cfg_38_fast
 
     cfg_38_deep = captured_bodies[3]["generationConfig"]
-    assert cfg_38_deep["thinkingConfig"] == {"thinkingLevel": "low"}
-    assert cfg_38_deep["maxOutputTokens"] == 8192
+    assert cfg_38_deep == {"temperature": 0.1, "responseMimeType": "application/json"}
     assert "responseJsonSchema" not in cfg_38_deep
     sys_deep = captured_bodies[3]["systemInstruction"]["parts"][0]["text"]
     assert "write `raw_transcription` FIRST" in sys_deep
 
 
 @pytest.mark.asyncio
-async def test_gemini_sse_stream_concatenates_chunks_and_skips_thoughts(
+async def test_gemini_generate_content_reads_first_candidate_part(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sse_payload = (
-        'data: {"candidates":[{"content":{"parts":[{"text":"hidden chain","thought":true}]}}]}\n\n'
-        'data: {"candidates":[{"content":{"parts":[{"text":"{\\"patient\\":{\\"name\\":\\"Anita\\"},"}]}}]}\n\n'
-        'data: {"candidates":[{"content":{"parts":[{"text":"\\"medications\\":[{\\"name\\":\\"Azithral\\"}]}"}]}}]}\n\n'
-        "data: [DONE]\n\n"
-    )
+    captured: dict[str, Any] = {}
 
-    def handler(_request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
         return httpx.Response(
             200,
-            headers={"content-type": "text/event-stream"},
-            content=sse_payload.encode("utf-8"),
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": '{"patient":{"name":"Anita"},"medications":[{"name":"Azithral"}]}'
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
         )
 
     _install_mock_httpx(monkeypatch, handler)
@@ -548,12 +554,15 @@ async def test_gemini_sse_stream_concatenates_chunks_and_skips_thoughts(
         model="gemini-2.5-flash",
         read_mode="fast",
     )
+    assert captured["url"] == (
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    )
     assert result.patient.name == "Anita"
     assert result.medications[0].name == "Azithral"
 
 
 @pytest.mark.asyncio
-async def test_gemini_thinking_level_fallback_minimal_to_low_to_none(
+async def test_gemini_native_generate_content_does_not_send_thinking_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     attempts: list[dict[str, Any]] = []
@@ -561,11 +570,6 @@ async def test_gemini_thinking_level_fallback_minimal_to_low_to_none(
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         attempts.append(dict(body.get("generationConfig", {})))
-        if len(attempts) <= 2:
-            return httpx.Response(
-                400,
-                json={"error": {"message": "thinkingConfig is not supported for this model"}},
-            )
         return httpx.Response(
             200,
             json={"candidates": [{"content": {"parts": [{"text": '{"medications":[{"name":"Crocin"}]}'}]}}]},
@@ -581,9 +585,7 @@ async def test_gemini_thinking_level_fallback_minimal_to_low_to_none(
         read_mode="fast",
     )
     assert result.medications[0].name == "Crocin"
-    assert attempts[0]["thinkingConfig"] == {"thinkingLevel": "minimal"}
-    assert attempts[1]["thinkingConfig"] == {"thinkingLevel": "low"}
-    assert "thinkingConfig" not in attempts[2]
+    assert attempts == [{"temperature": 0.1, "responseMimeType": "application/json"}]
 
 
 @pytest.mark.asyncio
@@ -783,11 +785,6 @@ async def test_gemini_retries_without_response_json_schema_on_400(
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         attempts.append(dict(body.get("generationConfig", {})))
-        if len(attempts) == 1:
-            return httpx.Response(
-                400,
-                json={"error": {"message": "thinkingConfig is not supported"}},
-            )
         return httpx.Response(
             200,
             json={"candidates": [{"content": {"parts": [{"text": '{"medications":[{"name":"Dolo"}]}'}]}}]},
@@ -805,21 +802,8 @@ async def test_gemini_retries_without_response_json_schema_on_400(
     assert result.medications[0].name == "Dolo"
     assert "responseJsonSchema" not in attempts[0]
     assert attempts[0]["responseMimeType"] == "application/json"
-    assert "thinkingConfig" in attempts[0]
-    assert "thinkingConfig" not in attempts[1]
-
-    # Warm-worker cache skips rejected thinkingConfig on Attempt 1 for the same model.
-    second_result = await extract_prescription(
-        image_b64="ZmFrZQ==",
-        mime_type="image/jpeg",
-        provider="gemini",
-        api_key="AIzaSySchemaFallbackKey",
-        model="gemini-2.5-flash",
-        read_mode="fast",
-    )
-    assert second_result.medications[0].name == "Dolo"
-    assert len(attempts) == 3
-    assert "thinkingConfig" not in attempts[2]
+    assert attempts[0]["temperature"] == 0.1
+    assert "thinkingConfig" not in attempts[0]
 
 
 def test_preprocessor_enhances_rgb_jpeg_even_in_fast_mode() -> None:

@@ -92,6 +92,7 @@ DEFAULT_MODELS: dict[str, str] = {
 
 OPENROUTER_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+GEMINI_DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 ANTHROPIC_VERSION = "2023-06-01"
 _OPENAI_COMPATIBLE_PROVIDERS = frozenset({"openai", "openrouter"})
 _TRANSIENT_LLM_STATUS_CODES = frozenset({404, 429, 500, 502, 503, 504})
@@ -714,25 +715,84 @@ async def _invoke_provider(
                         user_parts.append(
                             {"inlineData": {"mimeType": mime_type, "data": image_b64}}
                         )
+                    generation_config: dict[str, Any] = {"temperature": 0.1}
+                    if json_mode:
+                        generation_config["responseMimeType"] = "application/json"
                     body: dict[str, Any] = {
                         "systemInstruction": {"parts": [{"text": system_prompt}]},
                         "contents": [{"role": "user", "parts": user_parts}],
-                        "generationConfig": _build_gemini_generation_config(
-                            model=model,
-                            read_mode=mode,
-                            json_mode=json_mode,
-                        ),
+                        "generationConfig": generation_config,
                     }
-                    return await _call_gemini_stream(
-                        client,
-                        api_key=api_key,
-                        model=model,
-                        body=body,
-                        read_mode=mode,
-                        req_id=req_id,
-                        img_kb=img_kb,
-                        state=state,
+                    resolved_base = GEMINI_DEFAULT_BASE_URL
+                    if base_url and "openrouter.ai" not in base_url.lower():
+                        try:
+                            validated_gemini_base = validate_base_url(base_url)
+                        except ValueError as exc:
+                            raise LLMProviderError(400, str(exc), secret=api_key) from exc
+                        if validated_gemini_base:
+                            resolved_base = validated_gemini_base
+                    url = f"{resolved_base}/models/{model}:generateContent"
+                    headers = {
+                        "x-goog-api-key": api_key,
+                        "Content-Type": "application/json",
+                    }
+                    state["stage"] = "repairing_json" if is_repair else "waiting_headers"
+                    t_req = time.monotonic()
+                    logger.info(
+                        "llm_dispatch req_id=%s provider=gemini model=%s mode=%s attempt=%d img_kb=%.1f thinking=default schema=%s",
+                        req_id,
+                        model,
+                        mode,
+                        retry_attempt + 1,
+                        img_kb,
+                        "on" if json_mode else "off",
                     )
+                    response = await client.post(url, headers=headers, json=body)
+                    ttfb_ms = round((time.monotonic() - t_req) * 1000.0)
+                    logger.info(
+                        "llm_headers req_id=%s model=%s status=%d ttfb_ms=%d",
+                        req_id,
+                        model,
+                        response.status_code,
+                        ttfb_ms,
+                    )
+                    if not response.is_success:
+                        provider_message = redact_secret(
+                            _extract_error_message(response),
+                            api_key,
+                        )
+                        logger.warning(
+                            "llm_http_error req_id=%s provider=gemini model=%s status=%d message=%s",
+                            req_id,
+                            model,
+                            response.status_code,
+                            provider_message or "upstream error",
+                        )
+                    _raise_for_status(response, api_key, model=model)
+                    state["stage"] = "streaming_body"
+                    payload = response.json()
+                    text_out = ""
+                    if isinstance(payload, dict):
+                        candidates = payload.get("candidates")
+                        if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict):
+                            content = candidates[0].get("content")
+                            parts = content.get("parts") if isinstance(content, dict) else None
+                            if (
+                                isinstance(parts, list)
+                                and parts
+                                and isinstance(parts[0], dict)
+                                and isinstance(parts[0].get("text"), str)
+                            ):
+                                text_out = parts[0]["text"].strip()
+                    logger.info(
+                        "llm_stream_done req_id=%s model=%s total_ms=%d text_chars=%d thought_chars=0 finish_reason=%s",
+                        req_id,
+                        model,
+                        round((time.monotonic() - t_req) * 1000.0),
+                        len(text_out),
+                        "stop",
+                    )
+                    return text_out
 
                 if normalized in _OPENAI_COMPATIBLE_PROVIDERS:
                     validated_base = None
@@ -1076,9 +1136,13 @@ def is_transient_llm_error(exc: LLMProviderError) -> bool:
 
 def _resolved_server_base_url(provider: str, configured: str) -> Optional[str]:
     cleaned = (configured or "").strip()
+    normalized = provider.strip().lower()
+    if normalized == "gemini":
+        if cleaned and "openrouter.ai" not in cleaned.lower():
+            return cleaned.rstrip("/")
+        return GEMINI_DEFAULT_BASE_URL
     if cleaned:
         return cleaned
-    normalized = provider.strip().lower()
     if normalized == "openrouter":
         return OPENROUTER_DEFAULT_BASE_URL
     if normalized == "openai":
