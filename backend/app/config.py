@@ -149,6 +149,8 @@ DEFAULT_LLM_MODEL = "nvidia/nemotron-3.5-super-vl:free"
 DEFAULT_LLM_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+DEFAULT_GEMINI_THINKING_LEVEL = "LOW"
+_GEMINI_THINKING_LEVELS = frozenset({"MINIMAL", "LOW", "MEDIUM", "HIGH"})
 DEFAULT_FALLBACK_LLM_MODEL = "google/gemma-4-26b-a4b-it:free"
 DEFAULT_APP_URL = "https://dococr.vercel.app"
 _OPENROUTER_DEFAULT_BASE_URLS = frozenset(
@@ -225,6 +227,23 @@ def get_fallback_llm_base_url() -> str:
     if fallback_provider == "gemini":
         return DEFAULT_GEMINI_BASE_URL
     return get_llm_base_url()
+
+
+def get_gemini_thinking_level() -> str:
+    """Return the configured Gemini thinking level (default: LOW)."""
+    raw = _clean_env_value(os.getenv("GEMINI_THINKING_LEVEL", "")).upper()
+    if raw in _GEMINI_THINKING_LEVELS:
+        return raw
+    return DEFAULT_GEMINI_THINKING_LEVEL
+
+
+def resolve_gemini_thinking_level(model: str) -> str:
+    """Return a model-safe Gemini thinking level; MINIMAL is Helium-only."""
+    level = get_gemini_thinking_level()
+    model_id = (model or "").strip().lower()
+    if level == "MINIMAL" and "gemini-helium" not in model_id:
+        return "LOW"
+    return level
 
 
 def get_app_url() -> str:

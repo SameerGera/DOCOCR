@@ -321,10 +321,12 @@ async def test_gemini_native_generate_content_uses_goog_api_key_header(
     assert "<spelling_memory_data>" in body["systemInstruction"]["parts"][0]["text"]
     parts = body["contents"][0]["parts"]
     assert parts[1]["inlineData"] == {"mimeType": "image/jpeg", "data": "ZmFrZS1pbWFnZQ=="}
-    assert body["generationConfig"] == {
-        "temperature": 0.1,
-        "responseMimeType": "application/json",
-    }
+    assert body["generationConfig"]["temperature"] == 0.1
+    assert body["generationConfig"]["responseMimeType"] == "application/json"
+    assert body["generationConfig"]["maxOutputTokens"] == 4096
+    assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert "thinkingBudget" not in body["generationConfig"]
+    assert "thinkingBudget" not in body["generationConfig"]["thinkingConfig"]
 
 
 @pytest.mark.asyncio
@@ -376,3 +378,61 @@ async def test_gemini_falls_back_to_fallback_model_on_transient_failure(
     assert calls[0]["api_key"] == "AQ.PrimaryGeminiKey123"
     assert calls[1]["api_key"] == "AQ.PrimaryGeminiKey123"
     assert calls[1]["base_url"] == "https://generativelanguage.googleapis.com/v1beta"
+
+
+def test_gemini_thinking_level_defaults_to_low(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.config import get_gemini_thinking_level, resolve_gemini_thinking_level
+
+    monkeypatch.delenv("GEMINI_THINKING_LEVEL", raising=False)
+    assert get_gemini_thinking_level() == "LOW"
+    assert resolve_gemini_thinking_level("gemini-helium") == "LOW"
+    assert resolve_gemini_thinking_level("gemini-4-hydrogen") == "LOW"
+
+
+@pytest.mark.asyncio
+async def test_gemini_sends_thinking_level_and_maps_minimal_on_hydrogen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[dict[str, Any]] = []
+    real_async_client = httpx.AsyncClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": _rx_json()}]}}]},
+        )
+
+    def factory(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
+    monkeypatch.setenv("GEMINI_THINKING_LEVEL", "MINIMAL")
+
+    helium = await extract_prescription(
+        image_b64="ZmFrZS1pbWFnZQ==",
+        mime_type="image/jpeg",
+        provider="gemini",
+        api_key="AQ.NativeGeminiKey123456",
+        model="gemini-helium",
+    )
+    hydrogen = await extract_prescription(
+        image_b64="ZmFrZS1pbWFnZQ==",
+        mime_type="image/jpeg",
+        provider="gemini",
+        api_key="AQ.NativeGeminiKey123456",
+        model="gemini-4-hydrogen",
+    )
+    assert helium.medications[0].name == "Dolo 650"
+    assert hydrogen.medications[0].name == "Dolo 650"
+    helium_cfg = captured[0]["generationConfig"]
+    hydrogen_cfg = captured[1]["generationConfig"]
+    assert helium_cfg["thinkingConfig"]["thinkingLevel"] == "minimal"
+    assert hydrogen_cfg["thinkingConfig"]["thinkingLevel"] == "low"
+    assert "thinkingBudget" not in helium_cfg
+    assert "thinkingBudget" not in hydrogen_cfg
+    assert "thinkingBudget" not in helium_cfg["thinkingConfig"]
+    assert "thinkingBudget" not in hydrogen_cfg["thinkingConfig"]
+    assert helium_cfg["maxOutputTokens"] == 4096
+    assert hydrogen_cfg["maxOutputTokens"] == 4096

@@ -24,6 +24,7 @@ from app.config import (
     get_llm_model,
     get_llm_provider,
     is_vercel,
+    resolve_gemini_thinking_level,
 )
 from app.schemas import PrescriptionExtractionResponse
 from app.security import redact_secret, validate_base_url
@@ -715,7 +716,12 @@ async def _invoke_provider(
                         user_parts.append(
                             {"inlineData": {"mimeType": mime_type, "data": image_b64}}
                         )
-                    generation_config: dict[str, Any] = {"temperature": 0.1}
+                    thinking_level = resolve_gemini_thinking_level(model).lower()
+                    generation_config: dict[str, Any] = {
+                        "temperature": 0.1,
+                        "maxOutputTokens": 4096 if mode == "fast" else 8192,
+                        "thinkingConfig": {"thinkingLevel": thinking_level},
+                    }
                     if json_mode:
                         generation_config["responseMimeType"] = "application/json"
                     body: dict[str, Any] = {
@@ -739,12 +745,13 @@ async def _invoke_provider(
                     state["stage"] = "repairing_json" if is_repair else "waiting_headers"
                     t_req = time.monotonic()
                     logger.info(
-                        "llm_dispatch req_id=%s provider=gemini model=%s mode=%s attempt=%d img_kb=%.1f thinking=default schema=%s",
+                        "llm_dispatch req_id=%s provider=gemini model=%s mode=%s attempt=%d img_kb=%.1f thinking=level:%s schema=%s",
                         req_id,
                         model,
                         mode,
                         retry_attempt + 1,
                         img_kb,
+                        thinking_level,
                         "on" if json_mode else "off",
                     )
                     response = await client.post(url, headers=headers, json=body)

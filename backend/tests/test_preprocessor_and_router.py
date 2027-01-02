@@ -169,6 +169,8 @@ async def test_markdown_fenced_json_validates_cleanly(monkeypatch: pytest.Monkey
     gen_config = captured["body"].get("generationConfig", {})
     assert gen_config["temperature"] == 0.1
     assert gen_config["responseMimeType"] == "application/json"
+    assert gen_config["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert "thinkingBudget" not in gen_config
     assert "thinking_budget" not in gen_config
 
 
@@ -495,8 +497,11 @@ async def test_gemini_fast_mode_thinking_config_and_no_raw_transcription_prompt(
     )
 
     cfg_25_fast = captured_bodies[0]["generationConfig"]
-    assert cfg_25_fast == {"temperature": 0.1, "responseMimeType": "application/json"}
-    assert "thinkingConfig" not in cfg_25_fast
+    assert cfg_25_fast["temperature"] == 0.1
+    assert cfg_25_fast["responseMimeType"] == "application/json"
+    assert cfg_25_fast["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert cfg_25_fast["maxOutputTokens"] == 4096
+    assert "thinkingBudget" not in cfg_25_fast
     assert "responseJsonSchema" not in cfg_25_fast
     sys_fast = captured_bodies[0]["systemInstruction"]["parts"][0]["text"]
     assert "OMIT `raw_transcription`" in sys_fast
@@ -506,15 +511,21 @@ async def test_gemini_fast_mode_thinking_config_and_no_raw_transcription_prompt(
     assert "follow_up" in sys_fast
 
     cfg_25_deep = captured_bodies[1]["generationConfig"]
-    assert cfg_25_deep == {"temperature": 0.1, "responseMimeType": "application/json"}
+    assert cfg_25_deep["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert cfg_25_deep["maxOutputTokens"] == 8192
+    assert "thinkingBudget" not in cfg_25_deep
     assert "responseJsonSchema" not in cfg_25_deep
 
     cfg_38_fast = captured_bodies[2]["generationConfig"]
-    assert cfg_38_fast == {"temperature": 0.1, "responseMimeType": "application/json"}
+    assert cfg_38_fast["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert cfg_38_fast["maxOutputTokens"] == 4096
+    assert "thinkingBudget" not in cfg_38_fast
     assert "responseJsonSchema" not in cfg_38_fast
 
     cfg_38_deep = captured_bodies[3]["generationConfig"]
-    assert cfg_38_deep == {"temperature": 0.1, "responseMimeType": "application/json"}
+    assert cfg_38_deep["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert cfg_38_deep["maxOutputTokens"] == 8192
+    assert "thinkingBudget" not in cfg_38_deep
     assert "responseJsonSchema" not in cfg_38_deep
     sys_deep = captured_bodies[3]["systemInstruction"]["parts"][0]["text"]
     assert "write `raw_transcription` FIRST" in sys_deep
@@ -585,7 +596,10 @@ async def test_gemini_native_generate_content_does_not_send_thinking_config(
         read_mode="fast",
     )
     assert result.medications[0].name == "Crocin"
-    assert attempts == [{"temperature": 0.1, "responseMimeType": "application/json"}]
+    assert attempts[0]["temperature"] == 0.1
+    assert attempts[0]["responseMimeType"] == "application/json"
+    assert attempts[0]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert "thinkingBudget" not in attempts[0]
 
 
 @pytest.mark.asyncio
@@ -803,7 +817,8 @@ async def test_gemini_retries_without_response_json_schema_on_400(
     assert "responseJsonSchema" not in attempts[0]
     assert attempts[0]["responseMimeType"] == "application/json"
     assert attempts[0]["temperature"] == 0.1
-    assert "thinkingConfig" not in attempts[0]
+    assert attempts[0]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert "thinkingBudget" not in attempts[0]
 
 
 def test_preprocessor_enhances_rgb_jpeg_even_in_fast_mode() -> None:
